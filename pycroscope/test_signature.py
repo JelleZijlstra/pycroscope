@@ -2228,6 +2228,35 @@ class TestUnpack(TestNameCheckVisitorBase):
 
         print(ok, bad)
 
+    @assert_passes(run_in_both_module_modes=True)
+    def test_kwargs_unpack_binds_shared_positional_only_name(self):
+        from typing import Protocol
+
+        from typing_extensions import TypedDict, Unpack
+
+        Keywords = TypedDict("Keywords", {"x": str, "@0": int}, closed=True)
+
+        def f(x: int, /, **kwargs: Unpack[Keywords]) -> None:
+            pass
+
+        def calls(kw: Keywords) -> None:
+            f(1, x="keyword", **{"@0": 3})
+            f(1, **kw)
+            f(1, x=3, **{"@0": 3})  # E: incompatible_argument
+            f(**kw)  # E: incompatible_call
+            f("wrong", **kw)  # E: incompatible_argument
+
+        class Good(Protocol):
+            def __call__(self, value: int, /, **kwargs: Unpack[Keywords]) -> None: ...
+
+        class Bad(Protocol):
+            def __call__(self, **kwargs: Unpack[Keywords]) -> None: ...
+
+        def assign() -> None:
+            good: Good = f
+            bad: Bad = f  # E: incompatible_assignment
+            print(good, bad)
+
     @assert_passes()
     def test_paramspec_forwarding_preserves_args_and_kwargs_pair(self):
         from typing import Callable, ParamSpec, TypeVar
