@@ -26,6 +26,3 @@ annotations_typeexpr
 typeforms_typeform
 literals_parameterizations
 qualifiers_annotated
-
-# https://github.com/python/typing/issues/2259
-dataclasses_descriptors
