@@ -14492,8 +14492,19 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         return local_value
 
     def _get_locally_narrowed_composite(
-        self, composite: Composite, node: ast.AST
+        self, composite: Composite, node: ast.Attribute
     ) -> Composite:
+        if (
+            node.attr == "startswith"
+            and _runtime_environment_from_value(composite.value)
+            is RuntimeEnvironment.sys_platform
+        ):
+            platform = replace_fallback(composite.value)
+            if isinstance(platform, KnownValue) and isinstance(platform.val, str):
+                # A narrowed string literal yields a bound builtin, losing the
+                # receiver marker needed by _evaluate_runtime_environment_call.
+                receiver = annotate_value(TypedValue(str), [SYS_PLATFORM_EXTENSION])
+                return Composite(receiver, composite.varname, composite.node)
         if (
             composite.varname is None
             or self.scopes.scope_type() != ScopeType.function_scope
