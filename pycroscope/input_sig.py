@@ -24,6 +24,7 @@ from .value import (
     UpperBound,
     Value,
     replace_known_sequence_value,
+    unite_values,
 )
 
 
@@ -37,6 +38,14 @@ class AnySig:
 
 
 ELLIPSIS = AnySig()
+
+
+@dataclass(frozen=True)
+class TypedDictExtraItems:
+    """A possibly empty keyword tail that cannot contain its declared keys."""
+
+    value: Value
+    excluded_keys: frozenset[str]
 
 
 @dataclass
@@ -59,6 +68,22 @@ class ActualArguments:
     kwargs_required: bool
     ellipsis: bool = False
     param_spec: ParamSpecParam | None = None
+    typed_dict_extra_items: tuple[TypedDictExtraItems, ...] = ()
+    # Keywords written as name=value, not obtained by unpacking a mapping.
+    explicit_keywords: frozenset[str] = frozenset()
+
+    def get_star_kwargs(self, name: str | None = None) -> Value | None:
+        """Return the union of unknown keyword values that can bind to name."""
+        if not self.typed_dict_extra_items:
+            return self.star_kwargs
+        values = [
+            extra.value
+            for extra in self.typed_dict_extra_items
+            if name is None or name not in extra.excluded_keys
+        ]
+        if self.star_kwargs is not None:
+            values.append(self.star_kwargs)
+        return unite_values(*values) if values else None
 
     def substitute_typevars(self, typevars: TypeVarMap) -> Self:
         return self
@@ -75,6 +100,8 @@ class ActualArguments:
             yield from composite.value.walk_values()
         if self.star_kwargs is not None:
             yield from self.star_kwargs.walk_values()
+        for extra in self.typed_dict_extra_items:
+            yield from extra.value.walk_values()
 
 
 @dataclass(frozen=True)
