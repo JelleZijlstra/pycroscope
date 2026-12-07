@@ -28,6 +28,7 @@ from .input_sig import (
     AnySig,
     FullSignature,
     InputSigValue,
+    TypedDictExtraItems,
     assert_input_sig,
     coerce_paramspec_specialization_to_input_sig,
     input_sigs_have_relation,
@@ -1206,6 +1207,7 @@ class Signature:
         bound_args: BoundArgs = {}
         star_args_consumed = False
         star_kwargs_consumed = False
+        accepts_extra_keywords = False
         param_spec_consumed = False
         has_paramspec_parameter = (
             self.get_param_of_kind(ParameterKind.PARAM_SPEC) is not None
@@ -1290,11 +1292,10 @@ class Signature:
                     else:
                         position = UNKNOWN
                     # It may also come from **kwargs
-                    if actual_args.star_kwargs is not None:
-                        value = unite_values(
-                            actual_args.star_args, actual_args.star_kwargs
-                        )
-                        star_kwargs_consumed = True
+                    star_kwargs = actual_args.get_star_kwargs(param.name)
+                    if star_kwargs is not None:
+                        value = unite_values(actual_args.star_args, star_kwargs)
+                        star_kwargs_consumed |= actual_args.star_kwargs is not None
                         position = UNKNOWN  # could be either args or kwargs
                     else:
                         value = actual_args.star_args
@@ -1319,17 +1320,23 @@ class Signature:
                             ctx,
                         )
                         return None
+                    if not definitely_provided and actual_args.typed_dict_extra_items:
+                        star_kwargs = actual_args.get_star_kwargs(param.name)
+                        if star_kwargs is not None:
+                            composite = Composite(
+                                unite_values(composite.value, star_kwargs),
+                                node=composite.node,
+                            )
                     bound_args[param.name] = param.name, composite
                     keywords_consumed.add(param.name)
-                elif actual_args.star_kwargs is not None:
-                    if param.default is None:
-                        position = KWARGS
-                    else:
-                        position = UNKNOWN
-                    bound_args[param.name] = position, Composite(
-                        actual_args.star_kwargs
+                elif (
+                    star_kwargs := actual_args.get_star_kwargs(
+                        param.name, allow_typed_dict_only=param.default is not None
                     )
-                    star_kwargs_consumed = True
+                ) is not None:
+                    position = KWARGS if param.default is None else UNKNOWN
+                    bound_args[param.name] = position, Composite(star_kwargs)
+                    star_kwargs_consumed |= actual_args.star_kwargs is not None
                 elif param.default is not None:
                     bound_args[param.name] = DEFAULT, Composite(param.default)
                 elif actual_args.ellipsis:
@@ -1360,17 +1367,23 @@ class Signature:
                             ctx,
                         )
                         return None
+                    if not definitely_provided and actual_args.typed_dict_extra_items:
+                        star_kwargs = actual_args.get_star_kwargs(param.name)
+                        if star_kwargs is not None:
+                            composite = Composite(
+                                unite_values(composite.value, star_kwargs),
+                                node=composite.node,
+                            )
                     bound_args[param.name] = param.name, composite
                     keywords_consumed.add(param.name)
-                elif actual_args.star_kwargs is not None:
-                    if param.default is None:
-                        position = KWARGS
-                    else:
-                        position = UNKNOWN
-                    bound_args[param.name] = position, Composite(
-                        actual_args.star_kwargs
+                elif (
+                    star_kwargs := actual_args.get_star_kwargs(
+                        param.name, allow_typed_dict_only=param.default is not None
                     )
-                    star_kwargs_consumed = True
+                ) is not None:
+                    position = KWARGS if param.default is None else UNKNOWN
+                    bound_args[param.name] = position, Composite(star_kwargs)
+                    star_kwargs_consumed |= actual_args.star_kwargs is not None
                     keywords_consumed.add(param.name)
                 elif param.default is not None:
                     bound_args[param.name] = DEFAULT, Composite(param.default)
@@ -1411,6 +1424,7 @@ class Signature:
                         position = DEFAULT
                 bound_args[param.name] = position, Composite(star_args_value)
             elif param.kind is ParameterKind.VAR_KEYWORD:
+                accepts_extra_keywords = True
                 star_kwargs_consumed = True
                 kv_pairs = []
                 for key, (
@@ -1431,11 +1445,11 @@ class Signature:
                     star_kwargs_value = GenericValue(
                         dict, [TypedValue(str), AnyValue(AnySource.ellipsis_callable)]
                     )
-                elif actual_args.star_kwargs is not None:
+                elif (star_kwargs := actual_args.get_star_kwargs()) is not None:
                     kv_pairs.append(
                         KVPair(
                             TypedValue(str),
-                            actual_args.star_kwargs,
+                            star_kwargs,
                             is_many=True,
                             is_required=actual_args.kwargs_required,
                         )
@@ -1449,6 +1463,7 @@ class Signature:
                         star_kwargs_value = DictIncompleteValue(dict, kv_pairs)
                 bound_args[param.name] = position, Composite(star_kwargs_value)
             elif param.kind is ParameterKind.ELLIPSIS:
+                accepts_extra_keywords = True
                 # just take it all
                 star_args_consumed = True
                 star_kwargs_consumed = True
@@ -1456,6 +1471,7 @@ class Signature:
                 val = AnyValue(AnySource.ellipsis_callable)
                 bound_args[param.name] = UNKNOWN, Composite(val)
             elif param.kind is ParameterKind.PARAM_SPEC:
+                accepts_extra_keywords = True
                 if actual_args.param_spec is not None:
                     bound_args[param.name] = KWARGS, Composite(
                         InputSigValue(actual_args.param_spec)
@@ -1493,6 +1509,9 @@ class Signature:
                             else None
                         ),
                         kwargs_required=actual_args.kwargs_required,
+                        typed_dict_extra_items=actual_args.typed_dict_extra_items,
+                        explicit_keywords=actual_args.explicit_keywords
+                        - keywords_consumed,
                     )
                     star_args_consumed = True
                     star_kwargs_consumed = True
@@ -1529,6 +1548,13 @@ class Signature:
             and actual_args.kwargs_required
         ):
             self.show_call_error("**kwargs provided but not used", ctx)
+            return None
+        if not accepts_extra_keywords and actual_args.typed_dict_extra_items:
+            self.show_call_error(
+                "Cannot unpack a TypedDict with extra items into a callable "
+                "that does not accept arbitrary keyword arguments",
+                ctx,
+            )
             return None
         if not param_spec_consumed and actual_args.param_spec is not None:
             self.show_call_error("ParamSpec provided but not used", ctx)
@@ -1623,6 +1649,22 @@ class Signature:
     ) -> CallReturn:
         expanded = self._expand_typed_dict_kwargs()
         if expanded is not self:
+            kwargs_param = self.get_param_of_kind(ParameterKind.VAR_KEYWORD)
+            assert kwargs_param is not None
+            annotation = kwargs_param.get_annotation()
+            # Keep the typo diagnostic for keywords written explicitly at
+            # the call site, not for keywords supplied through unpacking.
+            if isinstance(annotation, TypedDictValue) and annotation.extra_keys is None:
+                for name in sorted(preprocessed.explicit_keywords):
+                    param = expanded.parameters.get(name)
+                    if param is None or param.kind not in (
+                        ParameterKind.POSITIONAL_OR_KEYWORD,
+                        ParameterKind.KEYWORD_ONLY,
+                    ):
+                        self.show_call_error(
+                            f"Got an unexpected keyword argument {name!r}", ctx
+                        )
+                        return self.get_default_return()
             return expanded.check_call_preprocessed(
                 preprocessed, ctx, is_overload=is_overload, original_args=original_args
             )
@@ -1919,7 +1961,11 @@ class Signature:
     def _maybe_perform_call(
         self, actual_args: ActualArguments, ctx: CheckCallContext
     ) -> Value | None:
-        if self.callable is None or not callable(self.callable):
+        if (
+            self.callable is None
+            or not callable(self.callable)
+            or actual_args.typed_dict_extra_items
+        ):
             return None
         args = []
         kwargs = {}
@@ -1988,9 +2034,7 @@ class Signature:
             self, other, RelationContext(Relation.ASSIGNABLE, ctx, None)
         )
 
-    def _expand_typed_dict_kwargs(
-        self, *, include_open_extras: bool = False
-    ) -> "Signature":
+    def _expand_typed_dict_kwargs(self) -> "Signature":
         params: list[SigParameter] = []
         expanded = False
         for param in self.parameters.values():
@@ -2030,7 +2074,7 @@ class Signature:
                     and annotation.extra_keys is not NO_RETURN_VALUE
                 ):
                     extra_keys = annotation.extra_keys
-                elif include_open_extras and annotation.extra_keys is None:
+                elif annotation.extra_keys is None:
                     extra_keys = TypedValue(object)
                 else:
                     extra_keys = None
@@ -2501,6 +2545,8 @@ def preprocess_args(
     # Step 1: Split up args and kwargs if possible.
     processed_args: list[Argument] = []
     kwargs_requireds = []
+    typed_dict_extra_items: list[TypedDictExtraItems] = []
+    explicit_keywords: set[str] = set()
     param_spec = None
     param_spec_star_arg = None
     seen_param_spec_kwargs = False
@@ -2568,22 +2614,28 @@ def preprocess_args(
                 continue
             items = {}
             extra_values = []
-            extra_kwargs_required: list[bool | None] = []
+            typed_dict_alternatives: list[dict[str, tuple[bool, Value]]] = []
+            all_typed_dicts = True
             if arg.value is NO_RETURN_VALUE:
                 new_value = GenericValue(dict, [TypedValue(str), NO_RETURN_VALUE])
                 processed_args.append((Composite(new_value), KWARGS))
                 continue
 
-            # We union all the kwargs that may be provided by any union member, so that
-            # we give an error if
+            # Include every keyword that any union member can provide.
             for subval in flatten_values(arg.value, unwrap_annotated=True):
                 result = _preprocess_kwargs_no_mvv(subval, ctx)
                 if result is None:
                     return None
-                new_items, new_value, new_kwargs_required = result
+                new_items, new_value, typed_dict_extra = result
                 if new_value is not None:
                     extra_values.append(new_value)
-                    extra_kwargs_required.append(new_kwargs_required)
+                if typed_dict_extra is not None:
+                    typed_dict_extra_items.append(typed_dict_extra)
+                if isinstance(subval, TypedDictValue):
+                    typed_dict_alternatives.append(new_items)
+                else:
+                    # Keep the existing approximation for general mappings.
+                    all_typed_dicts = False
                 for key, (required, value) in new_items.items():
                     if key in items:
                         old_required, old_value = items[key]
@@ -2595,18 +2647,15 @@ def preprocess_args(
                     else:
                         items[key] = required, value
             for key, (required, value) in items.items():
-                if required:
+                if required and (
+                    not all_typed_dicts
+                    or all(key in keys for keys in typed_dict_alternatives)
+                ):
                     processed_args.append((Composite(value), key))
                 else:
                     processed_args.append((Composite(value), PossibleArg(key)))
             if extra_values:
-                kwargs_requireds.append(
-                    any(required is True for required in extra_kwargs_required)
-                    or (
-                        not items
-                        and any(required is None for required in extra_kwargs_required)
-                    )
-                )
+                kwargs_requireds.append(not items)
                 new_value = GenericValue(
                     dict, [TypedValue(str), unite_values(*extra_values)]
                 )
@@ -2614,6 +2663,8 @@ def preprocess_args(
                 new_composite = Composite(new_value)
                 processed_args.append((new_composite, KWARGS))
         else:
+            if isinstance(label, str):
+                explicit_keywords.add(label)
             processed_args.append((arg, label))
     if param_spec_star_arg is not None and not seen_param_spec_kwargs:
         ctx.on_error(
@@ -2694,12 +2745,17 @@ def preprocess_args(
         kwargs_required=any(kwargs_requireds),
         ellipsis=is_ellipsis,
         param_spec=param_spec,
+        typed_dict_extra_items=tuple(typed_dict_extra_items),
+        explicit_keywords=frozenset(explicit_keywords),
     )
 
 
 def _preprocess_kwargs_no_mvv(
     value: Value, ctx: CheckCallContext
-) -> tuple[dict[str, tuple[bool, Value]], Value | None, bool | None] | None:
+) -> (
+    tuple[dict[str, tuple[bool, Value]], Value | None, TypedDictExtraItems | None]
+    | None
+):
     """Preprocess a Value passed as **kwargs.
 
     Two possible return types:
@@ -2711,24 +2767,19 @@ def _preprocess_kwargs_no_mvv(
         - A single Value if the argument is a mapping, but we don't know all the precise keys.
             This is None if all the keys are known. The Value represents the values in the
             mapping (all the keys must be strings).
-        - Whether the possible extra keys must be consumed by a ``**kwargs``
-            parameter. This is true for an explicit ``extra_items`` type, false
-            for an open TypedDict, and None for other mapping values, whose
-            existing behavior depends on whether any keys are known.
+        - The extra items of a TypedDict, if any. These may supply a value
+            for an undeclared key, but never for a key the TypedDict declares.
 
     """
     value = replace_known_sequence_value(value)
     if isinstance(value, TypedDictValue):
         items = {key: (entry.required, entry.typ) for key, entry in value.items.items()}
         if value.extra_keys is NO_RETURN_VALUE:
-            return items, None, False
-        if value.extra_keys is None:
-            # Open TypedDicts may contain hidden values of type object. We retain
-            # those values so typed parameters are checked, but allow the tail to
-            # go unused to preserve the ecosystem-compatible behavior for calls
-            # to an exact signature.
-            return items, TypedValue(object), False
-        return items, value.extra_keys, True
+            return items, None, None
+        extra_value = (
+            TypedValue(object) if value.extra_keys is None else value.extra_keys
+        )
+        return items, None, TypedDictExtraItems(extra_value, frozenset(items))
     elif isinstance(value, DictIncompleteValue):
         result = _preprocess_kwargs_kv_pairs(value.kv_pairs, ctx)
         if result is None:
@@ -3080,7 +3131,7 @@ class OverloadedSignature:
             ]
             if variadic:
                 filtered = variadic
-        if actual_args.star_kwargs is not None:
+        if actual_args.get_star_kwargs() is not None:
             variadic = [
                 sig
                 for sig in filtered
@@ -4143,8 +4194,8 @@ def signatures_have_relation(
             return CanAssignError(
                 f"{right} does not accept arbitrary keyword arguments"
             )
-    left = left._expand_typed_dict_kwargs(include_open_extras=True)
-    right = right._expand_typed_dict_kwargs(include_open_extras=True)
+    left = left._expand_typed_dict_kwargs()
+    right = right._expand_typed_dict_kwargs()
 
     their_return = right.return_value
     my_return = left.return_value
