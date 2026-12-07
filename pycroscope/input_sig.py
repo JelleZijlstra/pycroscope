@@ -72,8 +72,13 @@ class ActualArguments:
     # Keywords written as name=value, not obtained by unpacking a mapping.
     explicit_keywords: frozenset[str] = frozenset()
 
-    def get_star_kwargs(self, name: str | None = None) -> Value | None:
+    def get_star_kwargs(
+        self, name: str | None = None, *, allow_typed_dict_only: bool = True
+    ) -> Value | None:
         """Return the union of unknown keyword values that can bind to name."""
+        # A TypedDict's optional extra items cannot supply a required argument.
+        if not allow_typed_dict_only and self.star_kwargs is None:
+            return None
         if not self.typed_dict_extra_items:
             return self.star_kwargs
         values = [

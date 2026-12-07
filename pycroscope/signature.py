@@ -1330,9 +1330,9 @@ class Signature:
                     bound_args[param.name] = param.name, composite
                     keywords_consumed.add(param.name)
                 elif (
-                    actual_args.star_kwargs is not None or param.default is not None
-                ) and (
-                    star_kwargs := actual_args.get_star_kwargs(param.name)
+                    star_kwargs := actual_args.get_star_kwargs(
+                        param.name, allow_typed_dict_only=param.default is not None
+                    )
                 ) is not None:
                     position = KWARGS if param.default is None else UNKNOWN
                     bound_args[param.name] = position, Composite(star_kwargs)
@@ -1377,9 +1377,9 @@ class Signature:
                     bound_args[param.name] = param.name, composite
                     keywords_consumed.add(param.name)
                 elif (
-                    actual_args.star_kwargs is not None or param.default is not None
-                ) and (
-                    star_kwargs := actual_args.get_star_kwargs(param.name)
+                    star_kwargs := actual_args.get_star_kwargs(
+                        param.name, allow_typed_dict_only=param.default is not None
+                    )
                 ) is not None:
                     position = KWARGS if param.default is None else UNKNOWN
                     bound_args[param.name] = position, Composite(star_kwargs)
