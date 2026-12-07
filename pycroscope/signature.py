@@ -1211,7 +1211,7 @@ class Signature:
             self.get_param_of_kind(ParameterKind.PARAM_SPEC) is not None
         )
 
-        for param in self.parameters.values():
+        for parameter_index, param in enumerate(self.parameters.values()):
             if param.kind is ParameterKind.POSITIONAL_ONLY:
                 if positional_index < len(actual_args.positionals):
                     definitely_provided, composite = actual_args.positionals[
@@ -1245,7 +1245,7 @@ class Signature:
                     if param.is_unnamed():
                         message = (
                             "Missing required positional argument at position"
-                            f" {int(param.name[1:])}"
+                            f" {parameter_index}"
                         )
                     else:
                         message = f"Missing required positional argument '{param.name}'"
@@ -1999,6 +1999,21 @@ class Signature:
                 annotation, TypedDictValue
             ):
                 expanded = True
+                # A positional-only parameter and a keyword may share a name, but
+                # the expanded Signature needs a distinct key for each parameter.
+                if self.parameters.keys() & annotation.items.keys():
+                    used_names = self.parameters.keys() | annotation.items.keys()
+                    unnamed_index = 0
+                    for index, existing in enumerate(params):
+                        if (
+                            existing.kind is ParameterKind.POSITIONAL_ONLY
+                            and existing.name in annotation.items
+                        ):
+                            while f"@{unnamed_index}" in used_names:
+                                unnamed_index += 1
+                            name = f"@{unnamed_index}"
+                            used_names.add(name)
+                            params[index] = replace(existing, name=name)
                 for name, entry in annotation.items.items():
                     params.append(
                         SigParameter(
