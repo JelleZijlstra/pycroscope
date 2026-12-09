@@ -1,0 +1,1 @@
+- Reject tuple assignments that assume an unpacked sequence of union-typed elements has exactly one element or that all its elements have the same type.

@@ -2577,7 +2577,9 @@ class SequenceValue(GenericValue):
             ]
         else:
             # For simplicity, decompose a single fixed-position member.
-            for index, (_, member) in enumerate(self.members):
+            for index, (is_many, member) in enumerate(self.members):
+                if is_many:
+                    continue
                 decomposed = member.decompose()
                 if decomposed is None:
                     continue
