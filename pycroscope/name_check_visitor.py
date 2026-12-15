@@ -88,8 +88,12 @@ from .annotations import (
     normalize_paramspec_generic_args,
     specialize_type_alias_value,
     type_from_value,
+    type_generic_args_from_members,
     value_from_ast,
 )
+
+if sys.version_info >= (3, 12):
+    from .annotations import has_invalid_typevar_default_kind
 from .arg_spec import ArgSpecCache, IgnoredCallees, UnwrapClass, is_dot_asynq_function
 from .asynq_checker import AsynqChecker
 from .boolability import Boolability, get_boolability
@@ -235,6 +239,7 @@ from .type_object import (
     get_mro,
     is_compatible_attribute,
     is_definitely_class_object_value,
+    is_nonmethod_descriptor,
     iter_base_type_objects,
     lookup_declared_symbol_with_owner,
     receiver_key_from_value,
@@ -243,11 +248,14 @@ from .type_object import (
 from .type_params import (
     ActiveTypeParams,
     TypeParamIdentity,
+    find_incompatible_callable_type_param_variances,
     infer_type_param_variances_from_class_api,
 )
 from .typeshed import TypeshedFinder
 from .value import (
     NO_RETURN_VALUE,
+    SYS_IMPLEMENTATION_NAME_EXTENSION,
+    SYS_IMPLEMENTATION_VERSION_EXTENSION,
     SYS_PLATFORM_EXTENSION,
     SYS_VERSION_INFO_EXTENSION,
     UNINITIALIZED_VALUE,
@@ -294,8 +302,11 @@ from .value import (
     PartialValue,
     PartialValueOperation,
     PredicateValue,
+    PropertyAccessKind,
     PropertyInfo,
     ReferencingValue,
+    RuntimeEnvironment,
+    RuntimeEnvironmentExtension,
     SelfOwnerExtension,
     SequenceValue,
     SimpleType,
@@ -304,8 +315,6 @@ from .value import (
     SyntheticClassObjectValue,
     SyntheticModuleValue,
     SyntheticTypeFormValue,
-    SysPlatformExtension,
-    SysVersionInfoExtension,
     TypeAlias,
     TypeAliasValue,
     TypedDictEntry,
@@ -332,7 +341,8 @@ from .value import (
     flatten_values,
     get_self_param,
     get_type_alias_root,
-    get_typevar_variance,
+    get_type_param_variance,
+    get_typevartuple_members,
     is_async_iterable,
     is_iterable,
     is_property_initializer,
@@ -554,6 +564,128 @@ COMPARATOR_TO_OPERATOR = {
     ast.In: (_in, _not_in, None),
     ast.NotIn: (_not_in, _in, None),
 }
+
+_RUNTIME_STRING_CONTAINERS = (tuple, list, set, frozenset)
+
+
+def _runtime_environment_value(environment: RuntimeEnvironment) -> object:
+    match environment:
+        case RuntimeEnvironment.sys_platform:
+            return sys.platform
+        case RuntimeEnvironment.sys_version_info:
+            return sys.version_info
+        case RuntimeEnvironment.sys_implementation:
+            return sys.implementation
+        case RuntimeEnvironment.sys_implementation_name:
+            return sys.implementation.name
+        case RuntimeEnvironment.sys_implementation_version:
+            return sys.implementation.version
+        case _:
+            assert_never(environment)
+
+
+def _runtime_environment_from_value(value: Value) -> RuntimeEnvironment | None:
+    if isinstance(value, AnnotatedValue):
+        extensions = value.get_metadata_of_type(RuntimeEnvironmentExtension)
+        for extension in extensions:
+            return extension.environment
+    return None
+
+
+def _known_string_container(value: Value) -> tuple[str, ...] | None:
+    value = replace_fallback(value)
+    if isinstance(value, KnownValue):
+        if not isinstance(value.val, _RUNTIME_STRING_CONTAINERS):
+            return None
+        if all(isinstance(member, str) for member in value.val):
+            return tuple(value.val)
+        return None
+    if isinstance(value, SequenceValue):
+        if value.typ not in _RUNTIME_STRING_CONTAINERS:
+            return None
+        members = value.get_member_sequence()
+        if members is None:
+            return None
+        strings = []
+        for member in members:
+            member = replace_fallback(member)
+            if not isinstance(member, KnownValue) or not isinstance(member.val, str):
+                return None
+            strings.append(member.val)
+        return tuple(strings)
+    return None
+
+
+def _evaluate_runtime_environment_comparison(
+    environment: RuntimeEnvironment, op: ast.cmpop, rhs: Value
+) -> bool | None:
+    if environment in (
+        RuntimeEnvironment.sys_platform,
+        RuntimeEnvironment.sys_implementation_name,
+    ):
+        actual = _runtime_environment_value(environment)
+        assert isinstance(actual, str)
+        if isinstance(op, (ast.Eq, ast.NotEq)):
+            rhs = replace_fallback(rhs)
+            if not isinstance(rhs, KnownValue) or not isinstance(rhs.val, str):
+                return None
+            if isinstance(op, ast.Eq):
+                return actual == rhs.val
+            return actual != rhs.val
+        elif isinstance(op, (ast.In, ast.NotIn)):
+            container = _known_string_container(rhs)
+            if container is None:
+                return None
+            if isinstance(op, ast.In):
+                return actual in container
+            return actual not in container
+        else:
+            return None
+    if environment is RuntimeEnvironment.sys_implementation:
+        return None
+
+    rhs = replace_fallback(rhs)
+    if not (
+        isinstance(rhs, KnownValue)
+        and isinstance(rhs.val, tuple)
+        and all(isinstance(member, int) for member in rhs.val)
+    ):
+        return None
+    actual_version = _runtime_environment_value(environment)
+    assert isinstance(actual_version, tuple)
+    if isinstance(op, ast.Gt):
+        return actual_version > rhs.val
+    if isinstance(op, ast.GtE):
+        return actual_version >= rhs.val
+    if isinstance(op, ast.Lt):
+        return actual_version < rhs.val
+    if isinstance(op, ast.LtE):
+        return actual_version <= rhs.val
+    return None
+
+
+def _evaluate_runtime_environment_call(
+    callee: Value,
+    args: Sequence[Composite],
+    keywords: Sequence[tuple[str | None, Composite]],
+) -> bool | None:
+    if (
+        not isinstance(callee, UnboundMethodValue)
+        or callee.attr_name != "startswith"
+        or callee.secondary_attr_name is not None
+        or len(args) != 1
+        or keywords
+    ):
+        return None
+    environment = _runtime_environment_from_value(callee.composite.value)
+    if environment is not RuntimeEnvironment.sys_platform:
+        return None
+    prefix = replace_fallback(args[0].value)
+    if not isinstance(prefix, KnownValue) or not isinstance(prefix.val, str):
+        return None
+    return sys.platform.startswith(prefix.val)
+
+
 _NEG_OPERATOR_TO_AST = {
     neg_op: node_cls for node_cls, (_, neg_op, _) in COMPARATOR_TO_OPERATOR.items()
 }
@@ -947,7 +1079,7 @@ class IgnoredForIncompatibleOverride(StringSequenceOption):
     """These attributes are not checked for incompatible overrides."""
 
     name = "ignored_for_incompatible_overrides"
-    default_value = ["__init__", "__eq__", "__ne__"]
+    default_value = ["__eq__", "__ne__"]
 
 
 _IGNORED_OVERRIDE_METADATA_ATTRIBUTES = {
@@ -1234,10 +1366,28 @@ class ClassAttributeChecker:
             self.inferred_attributes_set[serialized].add(attr_name)
         self.merge_attribute_value(serialized, attr_name, value)
 
-    def record_class_body_attribute(self, typ: type, attr_name: str) -> None:
+    def record_class_body_attribute(self, typ: ClassKey, attr_name: str) -> None:
         serialized = self.serialize_type(typ)
         if serialized is not None:
             self.class_body_attributes[serialized].add(attr_name)
+
+    def is_instance_only_attribute(
+        self, class_keys: Iterable[ClassKey], attr_name: str
+    ) -> bool:
+        serialized_keys = [
+            serialized
+            for class_key in class_keys
+            if (serialized := self.serialize_type(class_key)) is not None
+        ]
+        if any(
+            attr_name in self.class_body_attributes[serialized]
+            for serialized in serialized_keys
+        ):
+            return False
+        return any(
+            attr_name in self.attributes_set[serialized]
+            for serialized in serialized_keys
+        )
 
     def merge_attribute_value(
         self, serialized: object, attr_name: str, value: Value
@@ -1833,6 +1983,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     current_enum_members: _EnumMemberTracker | None
     current_function: object | None
     current_function_info: FunctionInfo | None
+    current_function_is_direct_method: bool
     current_function_name: str | None
     current_namedtuple_info: _CurrentNamedTupleInfo | None
     current_synthetic_typeddict: _SyntheticTypedDictContext | None
@@ -1840,6 +1991,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     expected_return_value: Value | None
     future_imports: set[str]
     in_annotation: bool
+    _treat_type_param_names_as_types: bool
     in_comprehension_body: bool
     in_union_decomposition: bool
     import_name_to_node: dict[str, ast.Import | ast.ImportFrom]
@@ -1911,6 +2063,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         self.current_synthetic_typeddict = None
         self.current_function_name = None
         self.current_function_info = None
+        self.current_function_is_direct_method = False
 
         # async
         self.async_kind = AsyncFunctionKind.non_async
@@ -1960,10 +2113,12 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         self.current_enum_members = None
         self.is_async_def = False
         self.in_annotation = False
+        self._treat_type_param_names_as_types = False
         self.in_union_decomposition = False
         self.collector = collector
         self.import_name_to_node = {}
         self.future_imports = set()  # active future imports in this file
+        self._class_annotation_values: dict[ast.ClassDef, dict[Varname, Value]] = {}
         self.return_values = []
         self.error_for_implicit_any = self.options.is_error_code_enabled(
             ErrorCode.implicit_any
@@ -2037,6 +2192,18 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             self.attribute_checker.record_protocol_implementation(
                 protocol, implementing_class
             )
+
+    def is_instance_only_attribute(self, typ: ClassKey, attribute: str) -> bool:
+        if self.attribute_checker is None:
+            return False
+        if isinstance(typ, type) and safe_hasattr(typ, attribute):
+            return False
+        class_keys = [
+            entry.tobj.typ
+            for entry in self.checker.make_type_object(typ).get_mro()
+            if not entry.is_any and entry.tobj is not None
+        ]
+        return self.attribute_checker.is_instance_only_attribute(class_keys, attribute)
 
     def get_generic_bases(
         self, typ: ClassKey, generic_args: Sequence[Value] = ()
@@ -2315,6 +2482,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         lookup_node: object = None,
         synthetic_initializer: Value | None | Literal[_UNSET] = _UNSET,
         record_synthetic_symbol: bool = True,
+        check_incompatible_override: bool = True,
     ) -> tuple[Value, VarnameOrigin]:
         if lookup_node is None:
             lookup_node = node
@@ -2345,8 +2513,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 if isinstance(can_assign, CanAssignError):
                     self._show_error_if_checking(
                         node,
-                        f"Incompatible assignment: expected {declared_type}, got"
-                        f" {value}",
+                        f"Incompatible assignment: expected {declared_type}, got {value}",
                         error_code=ErrorCode.incompatible_assignment,
                         detail=can_assign.display(),
                     )
@@ -2490,14 +2657,49 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                         ),
                     )
                 return existing, EMPTY_ORIGIN
+        synthetic_symbol_recorded = False
+        if (
+            scope_type == ScopeType.class_scope
+            and value is not None
+            and record_synthetic_symbol
+        ):
+            resolved_synthetic_initializer = (
+                value if synthetic_initializer is _UNSET else synthetic_initializer
+            )
+            self._set_synthetic_class_attribute(
+                varname,
+                initializer=resolved_synthetic_initializer,
+                node=node,
+                force_nonmember=(
+                    isinstance(self.current_statement, ast.AnnAssign)
+                    and self.current_statement.value is None
+                    and self.current_class_key is not None
+                    and self._is_enum_class_key(self.current_class_key)
+                ),
+            )
+            synthetic_symbol_recorded = True
         if scope_type == ScopeType.class_scope:
-            if value is not None:
+            if value is not None and check_incompatible_override:
                 self._check_for_incompatible_overrides(varname, node, value)
             self._check_for_class_variable_redefinition(varname, node)
         if value is None:
             return AnyValue(AnySource.inference), EMPTY_ORIGIN
+        if (
+            current_scope.annotation_values is not None
+            and self._is_collecting()
+            and not (
+                isinstance(self.current_statement, ast.AnnAssign)
+                and self.current_statement.value is None
+            )
+        ):
+            # Annotation-only declarations do not bind names in the class namespace.
+            current_scope.annotation_values[varname] = value
         origin = current_scope.set(varname, value, lookup_node, self.state)
-        if scope_type == ScopeType.class_scope and record_synthetic_symbol:
+        if (
+            scope_type == ScopeType.class_scope
+            and record_synthetic_symbol
+            and not synthetic_symbol_recorded
+        ):
             resolved_synthetic_initializer = (
                 value if synthetic_initializer is _UNSET else synthetic_initializer
             )
@@ -2588,6 +2790,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         self,
         name: str,
         *,
+        type_object: TypeObject | None = None,
         initializer: Value | None = None,
         node: ast.AST | None = None,
         annotation: Value | None = None,
@@ -2600,7 +2803,8 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         dataclass_field: DataclassFieldInfo | None = None,
         force_nonmember: bool = False,
     ) -> None:
-        type_object = self._current_synthetic_overlay_type_object()
+        if type_object is None:
+            type_object = self._current_synthetic_overlay_type_object()
         if type_object is None:
             return
         synthetic_name, synthetic_initializer, enum_member_is_method = (
@@ -2656,7 +2860,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             ):
                 continue
             existing = synthetic_type.get_declared_symbol(method_name)
-            if existing is not None and existing.is_property:
+            if existing is not None and not existing.is_method:
                 continue
             initializer = self._get_declared_symbol_initializer(
                 synthetic_type, method_name
@@ -2932,6 +3136,11 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         if class_name is None:
             return
         synthetic_type = self._current_synthetic_overlay_type_object()
+        function_is_descriptor = self._is_decorated_descriptor_result(
+            info, function_value
+        )
+        if synthetic_type is None and function_is_descriptor:
+            synthetic_type = self.current_tobj
         if synthetic_type is None:
             return
         if not self._should_add_class_body_method_to_synthetic_overlay(
@@ -2942,16 +3151,8 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         deprecation_message = self._deprecation_message_from_value(
             function_value
         ) or self._deprecation_message_from_decorators(info.decorators)
-        if any(
-            isinstance(unapplied, KnownValue) and unapplied.val is property
-            for unapplied, _, _ in info.decorators
-        ) or any(
-            # TODO: do we need this branch? we shouldn't look at exact names
-            isinstance(decorator, ast.Name) and decorator.id == "property"
-            for decorator in node.decorator_list
-        ):
-
-            getter = self._undecorated_function_value(info)
+        if self._is_property_getter(info):
+            getter = self._property_accessor_function_value(info, function_value)
             fget = info.get_symbol(getter, deprecation_message)
             self._set_complete_synthetic_class_symbol(
                 node.name,
@@ -2962,38 +3163,32 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             )
             return
 
-        setter_target_name: str | None = None
-        for decorator in node.decorator_list:
-            # TODO: this is not a precise way to recognize property setters
-            if (
-                isinstance(decorator, ast.Attribute)
-                and decorator.attr == "setter"
-                and isinstance(decorator.value, ast.Name)
-            ):
-                setter_target_name = decorator.value.id
-                break
-        if setter_target_name is None:
+        mutator = _property_mutator(node)
+        if mutator is None:
             self._set_complete_synthetic_class_symbol(
                 node.name,
+                type_object=synthetic_type,
                 initializer=function_value,
                 node=node,
                 is_instance_only=False,
-                is_method=True,
+                is_method=not function_is_descriptor,
                 function_decorators=info.decorator_kinds,
                 deprecation_message=deprecation_message,
             )
             return
 
-        mangled_target = _mangle_class_attribute_name(class_name, setter_target_name)
-        fset = info.get_symbol(
-            self._undecorated_function_value(info), deprecation_message
-        )
+        accessor_kind, target_name = mutator
+        mangled_target = _mangle_class_attribute_name(class_name, target_name)
+        accessor_value = self._property_accessor_function_value(info, function_value)
+        accessor_symbol = info.get_symbol(accessor_value, deprecation_message)
         existing = synthetic_type.get_declared_symbol(mangled_target)
         existing_property_info = (
             existing.property_info if existing is not None else None
         )
+        property_info = existing_property_info or PropertyInfo(fget=None)
+        property_info = property_info.with_accessor(accessor_kind, accessor_symbol)
         self._set_complete_synthetic_class_symbol(
-            setter_target_name,
+            target_name,
             node=node,
             initializer=(
                 existing.initializer if existing is not None else TypedValue(property)
@@ -3002,15 +3197,40 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             is_instance_only=(
                 existing.is_instance_only if existing is not None else False
             ),
-            property_info=PropertyInfo(
-                fget=(
-                    existing_property_info.fget
-                    if existing_property_info is not None
-                    else None
-                ),
-                fset=fset,
-            ),
+            property_info=property_info,
         )
+
+    def _is_property_getter(self, info: FunctionInfo) -> bool:
+        return any(
+            isinstance(unapplied, KnownValue) and unapplied.val is property
+            for unapplied, _, _ in info.decorators
+        )
+
+    def _is_decorated_descriptor_result(self, info: FunctionInfo, value: Value) -> bool:
+        return (
+            bool(info.decorators)
+            and FunctionDecorator.classmethod not in info.decorator_kinds
+            and FunctionDecorator.staticmethod not in info.decorator_kinds
+            and is_nonmethod_descriptor(value, self)
+        )
+
+    def _property_accessor_function_value(
+        self, info: FunctionInfo, function_value: Value
+    ) -> Value:
+        function_fallback = replace_fallback(function_value)
+        if isinstance(function_fallback, CallableValue) and isinstance(
+            function_fallback.signature, OverloadedSignature
+        ):
+            return function_value
+        return self._undecorated_function_value(info)
+
+    def _property_access_kind(self, info: FunctionInfo) -> PropertyAccessKind | None:
+        if self._is_property_getter(info):
+            return PropertyAccessKind.read
+        mutator = _property_mutator(info.node)
+        if mutator is None:
+            return None
+        return mutator[0]
 
     def _undecorated_function_value(self, info: FunctionInfo) -> Value:
         return compute_value_of_function(replace(info, decorators=[]), self)
@@ -3072,12 +3292,21 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 return candidate, attribute
         return None
 
-    def _is_direct_classvar_member(self, class_key: ClassKey, attr_name: str) -> bool:
-        symbol = self.checker.make_type_object(class_key).get_declared_symbol(attr_name)
+    def _is_classvar_member_for_initialization(
+        self, class_key: ClassKey, attr_name: str
+    ) -> bool:
+        symbol = self.checker.make_type_object(class_key).get_declared_symbol_from_mro(
+            attr_name, self
+        )
         return symbol is not None and symbol.is_classvar
 
-    def _is_direct_readonly_member(self, class_key: ClassKey, attr_name: str) -> bool:
-        symbol = self.checker.make_type_object(class_key).get_declared_symbol(attr_name)
+    def _is_readonly_member_for_initialization(
+        self, class_key: ClassKey, attr_name: str
+    ) -> bool:
+        type_object = self.checker.make_type_object(class_key)
+        if type_object.is_protocol():
+            return False
+        symbol = type_object.get_declared_symbol_from_mro(attr_name, self)
         return symbol is not None and symbol.is_readonly
 
     def _is_instance_only_member(self, class_key: ClassKey, attr_name: str) -> bool:
@@ -3122,7 +3351,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         if isinstance(value, TypeAliasValue):
             return set()
         identities: set[object] = set()
-        for subval in value.walk_values():
+        for subval in value.walk_unique_values():
             if isinstance(subval, TypeAliasValue):
                 continue
             type_param = _type_param_value_from_value(subval, self)
@@ -3187,7 +3416,12 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         return False
 
     def _check_for_incompatible_overrides(
-        self, varname: str, node: ast.AST, value: Value
+        self,
+        varname: str,
+        node: ast.AST,
+        value: Value,
+        *,
+        allow_collecting: bool = False,
     ) -> None:
         if self.current_tobj is None or self.current_class is None:
             return
@@ -3195,9 +3429,12 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             # Dataclasses synthesize the expected __post_init__ contract from InitVar
             # fields, so generic override rules are too strict here.
             return
-        if varname in self.options.get_value_for(IgnoredForIncompatibleOverride):
+        if varname == "_ignore_" and self.current_tobj.is_enum():
+            # Enum consumes this directive while constructing the class. Its runtime
+            # accepts iterable forms that are intentionally broader than the stub for
+            # Enum._ignore_, so it is not an ordinary override.
             return
-        if varname in _IGNORED_OVERRIDE_METADATA_ATTRIBUTES:
+        if varname in self.options.get_value_for(IgnoredForIncompatibleOverride):
             return
         if varname.startswith("__") and not varname.endswith("__"):
             return
@@ -3207,9 +3444,21 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             node=node,
             prefer_symbolic=True,
         )
+        synthetic_child_type = self._current_synthetic_overlay_type_object()
+        child_type_object = (
+            synthetic_child_type
+            if synthetic_child_type is not None
+            and synthetic_child_type.get_declared_symbol(varname) is not None
+            else self.current_tobj
+        )
         with self.catch_errors():
-            child_attr = self.current_tobj.get_attribute(varname, policy)
+            child_attr = child_type_object.get_attribute(varname, policy)
         if child_attr is None:
+            return
+        if (
+            varname in _IGNORED_OVERRIDE_METADATA_ATTRIBUTES
+            and FunctionDecorator.override not in child_attr.symbol.function_decorators
+        ):
             return
 
         for base_value in self.current_tobj.get_direct_bases():
@@ -3239,12 +3488,15 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 varname, base_attr, child_attr, Relation.ASSIGNABLE, self
             )
             if isinstance(can_assign, CanAssignError):
-                self._show_error_if_checking(
+                error_args = (
                     node,
                     f"Value of {varname} incompatible with base class {base_attr.owner}",
                     ErrorCode.incompatible_override,
-                    detail=str(can_assign),
                 )
+                if allow_collecting and self._is_collecting():
+                    self.show_error(*error_args, detail=str(can_assign))
+                else:
+                    self._show_error_if_checking(*error_args, detail=str(can_assign))
 
     def display_value(self, value: Value) -> str:
         return self.checker.display_value(value)
@@ -3252,6 +3504,10 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     def _check_for_class_variable_redefinition(
         self, varname: str, node: ast.AST
     ) -> None:
+        # Loops revisit their bindings during collection. Report duplicates only
+        # during the checking pass, when each class statement is processed once.
+        if self._is_collecting():
+            return
         current_scope = self.scopes.current_scope()
         if varname not in current_scope.variables:
             return
@@ -3287,8 +3543,10 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     def resolve_name(
         self,
         node: ast.Name,
+        *,
         error_node: ast.AST | None = None,
         suppress_errors: bool = False,
+        from_annotation: bool = False,
     ) -> tuple[Value, VarnameOrigin]:
         """Resolves a Name node to a value.
 
@@ -3303,11 +3561,25 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                                 undefined.
         :type suppress_errors: bool
 
+        :param from_annotation: Use completed scopes for an explicitly stringified
+                                annotation, even without the annotations future import.
+
         """
         if error_node is None:
             error_node = node
         value, defining_scope, origin = self.scopes.get_with_scope(
-            node.id, node, self.state, can_assign_ctx=self
+            node.id,
+            node,
+            self.state,
+            can_assign_ctx=self,
+            from_annotation=from_annotation
+            or (
+                self.in_annotation
+                and not self.in_type_alias_definition
+                and (
+                    "annotations" in self.future_imports or sys.version_info >= (3, 14)
+                )
+            ),
         )
         if defining_scope is not None:
             if defining_scope.scope_type in (
@@ -3333,6 +3605,20 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 )
             return AnyValue(AnySource.error), origin
         self.active_type_params.observe_value(error_node, value)
+        if (
+            defining_scope is not None
+            and defining_scope.scope_type is ScopeType.annotation_scope
+            and not self.in_annotation
+            and not self._treat_type_param_names_as_types
+            and not self.active_type_params.has_variance_collection()
+        ):
+            type_param = self.get_type_param_from_value(value)
+            if type_param is not None:
+                value = SyntheticTypeFormValue(
+                    type_param_to_value(type_param),
+                    TypedValue(type(type_param.typevar)),
+                    node,
+                )
         assert not isinstance(value, (TypeVarParam, ParamSpecParam, TypeVarTupleParam))
         if isinstance(value, (InputSigValue, TypeVarTupleBindingValue)):
             # ParamSpecs are stored as InputSigValues and cannot be converted to a
@@ -3548,10 +3834,12 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             self._is_final_decorator_value(value) for _, value, _ in decorator_values
         ):
             self.final_class_keys.add(class_key)
-        if any(
-            self._is_disjoint_base_decorator_value(value)
-            for _, value, _ in decorator_values
-        ):
+        disjoint_base_decorators = [
+            decorator
+            for _, value, decorator in decorator_values
+            if self._is_disjoint_base_decorator_value(value)
+        ]
+        if disjoint_base_decorators:
             tobj.set_is_disjoint_base(True)
         is_pep695_generic = sys.version_info >= (3, 12) and node.type_params
 
@@ -3586,6 +3874,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
 
                 disallowed_type_params = (
                     self.active_type_params.current_annotation_identities()
+                    - self.active_type_params.current_native_pep695_identities()
                 )
                 with self.active_type_params.disallow(disallowed_type_params):
                     (
@@ -3606,6 +3895,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 self._check_duplicate_type_params_in_generic_bases(node, base_values)
                 self._check_inconsistent_generic_base_specialization(node, base_values)
                 self._check_protocol_base_validity(node, base_values)
+                self._check_protocol_generic_base_combination(node, base_values)
                 # TODO: clean up this extra AST walk
                 for base_node in node.bases:
                     parsed_base_value = value_from_ast(
@@ -3737,10 +4027,26 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 class_scope_object if isinstance(class_scope_object, type) else None
             )
             is_protocol_class = self._is_protocol_class(base_values, class_scope_object)
+            if disjoint_base_decorators and (
+                synthetic_typeddict is not None or is_protocol_class
+            ):
+                target_kind = (
+                    "TypedDict" if synthetic_typeddict is not None else "Protocol"
+                )
+                self._show_error_if_checking(
+                    disjoint_base_decorators[0],
+                    f"disjoint_base cannot be applied to a {target_kind}",
+                    error_code=ErrorCode.invalid_disjoint_base,
+                )
             effective_type_param_values = (
                 type_param_values
                 if type_param_values
-                else self._type_params_from_base_values(base_values)
+                else self._type_params_from_base_values(
+                    [
+                        self._canonicalize_generic_base_value(base)
+                        for base in base_values
+                    ]
+                )
             )
             annotation_type_param_values = (
                 self._type_params_from_base_annotations_for_default_rules(node.bases)
@@ -3840,13 +4146,17 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     )
                     for base in base_values_for_registration
                 ]
+            base_values_for_registration = [
+                self._canonicalize_generic_base_value(base)
+                for base in base_values_for_registration
+            ]
             if should_register_generic_bases:
                 self.checker.register_synthetic_type_bases(
                     generic_class_key,
                     base_values_for_registration,
                     declared_type_params=registered_type_param_values,
                 )
-            if isinstance(class_scope_object, type):
+            if isinstance(class_scope_object, (type, ClassOwner)):
                 self._record_class_body_attributes(node, class_scope_object)
             class_annotation_identities: set[object] = {
                 type_param.typevar for type_param in class_scope_type_params
@@ -3855,7 +4165,9 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 class_annotation_identities.update(alias_identities)
             with (
                 self.active_type_params.push_pep695_scope(
-                    class_scope_type_params, aliases=type_param_alias_identities
+                    class_scope_type_params,
+                    aliases=type_param_alias_identities,
+                    is_native=is_pep695_generic,
                 ),
                 self.active_type_params.allow_in_annotations(
                     class_annotation_identities
@@ -4046,6 +4358,16 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         self._finalize_synthetic_abstract_members(
             node, class_key, is_protocol_class=is_protocol_class
         )
+        if (
+            self._is_checking()
+            and synthetic_typeddict is None
+            and tobj.get_inherited_disjoint_base() is None
+        ):
+            self._show_error_if_checking(
+                node,
+                "Class has incompatible disjoint bases",
+                error_code=ErrorCode.invalid_base,
+            )
         self._check_for_uninitialized_final_members(class_key)
         return value
 
@@ -4147,10 +4469,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 if keyword.arg is None:
                     message = "TypedDict definitions do not support **kwargs"
                 else:
-                    message = (
-                        f"Unexpected keyword argument {keyword.arg!r}"
-                        " in TypedDict definition"
-                    )
+                    message = f"Unexpected keyword argument {keyword.arg!r} in TypedDict definition"
                 self._show_error_if_checking(
                     keyword, message, error_code=ErrorCode.invalid_typeddict
                 )
@@ -5423,11 +5742,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         type_params = tobj.get_declared_type_params()
         if not type_params:
             return
-        checked_type_params = [
-            type_param
-            for type_param in type_params
-            if isinstance(type_param, TypeVarParam)
-        ]
+        checked_type_params = list(type_params)
         if not checked_type_params:
             return
         inferred_type_params = infer_type_param_variances_from_class_api(
@@ -5436,9 +5751,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         if inferred_type_params is None:
             return
         inferred_type_params_by_identity = {
-            type_param.typevar: type_param
-            for type_param in inferred_type_params
-            if isinstance(type_param, TypeVarParam)
+            type_param.typevar: type_param for type_param in inferred_type_params
         }
         for declared_type_param in checked_type_params:
             inferred_type_param = inferred_type_params_by_identity.get(
@@ -5455,8 +5768,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             )
             self._show_error_if_checking(
                 node,
-                f"{type_param_name} should be "
-                f"{inferred_type_param.variance.display_name()}",
+                f"{type_param_name} should be {inferred_type_param.variance.display_name()}",
                 error_code=ErrorCode.invalid_protocol,
             )
 
@@ -5470,14 +5782,14 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     ) -> None:
         if self._is_protocol_class(base_values, class_scope_object):
             return
-        typevars_to_check = {
-            type_param.typevar
-            for type_param in type_params
-            if isinstance(type_param, TypeVarParam)
-        }
+        typevars_to_check = {type_param.typevar for type_param in type_params}
         for base_variance_info in base_type_param_variance_infos:
             for typevar in base_variance_info.type_param_polarities:
-                if is_instance_of_typing_name(typevar, "TypeVar"):
+                if (
+                    is_instance_of_typing_name(typevar, "TypeVar")
+                    or is_instance_of_typing_name(typevar, "ParamSpec")
+                    or is_instance_of_typing_name(typevar, "TypeVarTuple")
+                ):
                     typevars_to_check.add(typevar)
         if not typevars_to_check:
             return
@@ -5492,7 +5804,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 used_polarities = base_variance_info.type_param_polarities.get(
                     typevar, set()
                 )
-                variance = get_typevar_variance(typevar)
+                variance = get_type_param_variance(typevar)
                 if _variance_is_compatible_with_usage(variance, used_polarities):
                     continue
                 type_param_name = safe_getattr(typevar, "__name__", str(typevar))
@@ -5674,21 +5986,21 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                         node,
                         "Type parameter defaults can reference only earlier type"
                         " parameters from the same class",
-                        error_code=ErrorCode.invalid_type_parameter,
+                        error_code=ErrorCode.invalid_type_parameter_default,
                     )
                     return
             if seen_default and not has_default:
                 self._show_error_if_checking(
                     node,
                     "non-default TypeVars cannot follow ones with defaults",
-                    error_code=ErrorCode.invalid_type_parameter,
+                    error_code=ErrorCode.invalid_type_parameter_default,
                 )
                 return
             if previous_was_typevartuple and has_default and is_typevar:
                 self._show_error_if_checking(
                     node,
                     "TypeVars with defaults cannot follow TypeVarTuples",
-                    error_code=ErrorCode.invalid_type_parameter,
+                    error_code=ErrorCode.invalid_type_parameter_default,
                 )
                 return
             seen_default = seen_default or has_default
@@ -5937,6 +6249,18 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             self._value_for_variance_annotation(base_node) for base_node in node.bases
         ]
         return analyzed_bases
+
+    def _canonicalize_generic_base_value(self, value: Value) -> Value:
+        if (
+            not isinstance(value, PartialValue)
+            or value.operation is not PartialValueOperation.SUBSCRIPT
+            or self._is_type_parameter_base(value)
+        ):
+            return value
+        normalized = type_from_value(value, self, value.node, suppress_errors=True)
+        if isinstance(normalized, AnyValue):
+            return value
+        return normalized
 
     def _check_duplicate_type_params_in_generic_bases(
         self, node: ast.ClassDef, base_values: Sequence[Value]
@@ -6248,6 +6572,26 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 "Protocols can only inherit from protocol bases",
                 error_code=ErrorCode.invalid_base,
             )
+
+    def _check_protocol_generic_base_combination(
+        self, node: ast.ClassDef, base_values: Sequence[Value]
+    ) -> None:
+        analyzed_bases = self._base_values_for_generic_analysis(node, base_values)
+        has_protocol_shorthand = any(
+            self._is_protocol_type_parameter_base(base_value)
+            and self._type_parameter_base_has_runtime_args(base_value)
+            for base_value in analyzed_bases
+        )
+        if not has_protocol_shorthand or not any(
+            self._is_generic_type_parameter_base(base_value)
+            for base_value in analyzed_bases
+        ):
+            return
+        self._show_error_if_checking(
+            node,
+            "Protocol type parameter shorthand cannot be combined with Generic",
+            error_code=ErrorCode.invalid_base,
+        )
 
     def _is_valid_non_protocol_base_for_protocol(self, base_value: Value) -> bool:
         for candidate, _ in self._iter_type_parameter_base_candidates(base_value):
@@ -6587,22 +6931,26 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         self, node: ast.ClassDef, current_class: ClassKey | None
     ) -> tuple[Value, Mapping[str, Value] | None]:
         if self._is_collecting():
-            # If this is a nested class, we need to run the collecting phase to get data
-            # about names accessed from the class.
-            if (
-                len(self.scopes.scopes) > 2
-                or self.current_synthetic_typeddict is not None
+            # Collect class bindings even at module level so deferred annotations
+            # can see later definitions without changing ordinary expression lookup.
+            with (
+                self.scopes.add_scope(
+                    ScopeType.class_scope, scope_node=node, scope_object=current_class
+                ),
+                self._set_current_class(current_class),
             ):
-                with (
-                    self.scopes.add_scope(
-                        ScopeType.class_scope,
-                        scope_node=node,
-                        scope_object=current_class,
-                    ),
-                    self._set_current_class(current_class),
-                ):
-                    self._generic_visit_list(node.body)
-            return AnyValue(AnySource.inference), None
+                scope = self.scopes.current_scope()
+                scope.annotation_values = {}
+                self._generic_visit_list(node.body)
+                self._class_annotation_values[node] = scope.annotation_values
+            return (
+                (
+                    KnownValue(current_class)
+                    if isinstance(current_class, type)
+                    else AnyValue(AnySource.inference)
+                ),
+                None,
+            )
         else:
             with (
                 self.scopes.add_scope(
@@ -6610,6 +6958,9 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 ),
                 self._set_current_class(current_class),
             ):
+                self.scopes.current_scope().annotation_values = (
+                    self._class_annotation_values.get(node)
+                )
                 self._generic_visit_list(node.body)
                 self._flush_pending_overload_block_for_scope(
                     self.scopes.current_scope()
@@ -6999,6 +7350,38 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     ),
                     *params[1:],
                 ]
+            if (
+                not isinstance(node, ast.Lambda)
+                and node.name not in {"__init__", "__new__"}
+                and self.scopes.scope_type() is ScopeType.class_scope
+                and self.current_class_type_params
+            ):
+                first_checked_index = (
+                    0 if FunctionDecorator.staticmethod in decorator_kinds else 1
+                )
+                incompatible_type_params = (
+                    find_incompatible_callable_type_param_variances(
+                        self.current_class_type_params,
+                        [
+                            param_info.param.annotation
+                            for param_info in params[first_checked_index:]
+                        ],
+                        return_annotation,
+                        self,
+                    )
+                )
+                if incompatible_type_params:
+                    type_param_names = ", ".join(
+                        safe_getattr(
+                            type_param.typevar, "__name__", str(type_param.typevar)
+                        )
+                        for type_param in incompatible_type_params
+                    )
+                    self._show_error_if_checking(
+                        node,
+                        f"{type_param_names} has incompatible variance in method",
+                        error_code=ErrorCode.invalid_annotation,
+                    )
             yield FunctionInfo(
                 async_kind=async_kind,
                 decorator_kinds=frozenset(decorator_kinds),
@@ -7022,6 +7405,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             )
 
     def visit_FunctionDef(self, node: FunctionDefNode) -> Value:
+        is_direct_method = self.scopes.scope_type() is ScopeType.class_scope
         potential_function = self._get_potential_function(node)
         with (
             self.compute_function_info(
@@ -7078,15 +7462,29 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     node, error_code=ErrorCode.missing_return_annotation
                 )
 
-            info_for_computed_value = info
-            if FunctionDecorator.overload in info.decorator_kinds:
-                decorators = [
-                    decorator
-                    for decorator in info.decorators
-                    if not self._is_overload_decorator(decorator[0])
-                ]
-                if len(decorators) != len(info.decorators):
-                    info_for_computed_value = replace(info, decorators=decorators)
+            disjoint_base_decorators = [
+                decorator
+                for value, _, decorator in info.decorators
+                if self._is_disjoint_base_decorator_value(value)
+            ]
+            if disjoint_base_decorators:
+                self._show_error_if_checking(
+                    disjoint_base_decorators[0],
+                    "disjoint_base cannot be applied to a function",
+                    error_code=ErrorCode.invalid_disjoint_base,
+                )
+
+            decorators = [
+                decorator
+                for decorator in info.decorators
+                if not self._is_overload_decorator(decorator[0])
+                and not self._is_disjoint_base_decorator_value(decorator[0])
+            ]
+            info_for_computed_value = (
+                replace(info, decorators=decorators)
+                if len(decorators) != len(info.decorators)
+                else info
+            )
             computed_function = compute_value_of_function(info_for_computed_value, self)
             static_overload_signature: OverloadedSignature | None = None
             overload_dataclass_transform_info: DataclassTransformInfo | None = None
@@ -7104,6 +7502,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 computed_function,
                 direct_dataclass_transform_info=direct_dataclass_transform_info,
             )
+            is_property_accessor = self._property_access_kind(info) is not None
             use_runtime_function_value = potential_function is not None
             if (
                 use_runtime_function_value
@@ -7116,12 +7515,26 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 # loses the original callable signature; preserve the static signature.
                 use_runtime_function_value = False
             if not use_runtime_function_value:
-                if static_overload_signature is not None:
+                if static_overload_signature is not None and not is_property_accessor:
                     val = CallableValue(static_overload_signature, types.FunctionType)
                 else:
                     val = computed_function
             else:
                 val = KnownValue(potential_function)
+            synthetic_function_value = val
+            if self._is_decorated_descriptor_result(info, computed_function):
+                # Runtime lookup erases a descriptor's static type arguments.
+                # Keep the decorator-applied static value in the synthetic
+                # symbol so descriptor binding behaves the same in both module
+                # modes.
+                synthetic_function_value = computed_function
+            if static_overload_signature is not None and is_property_accessor:
+                # A runtime property exposes only its concrete accessor function.
+                # Preserve the statically collected overload set in property
+                # metadata, while leaving the property itself bound in scope.
+                synthetic_function_value = CallableValue(
+                    static_overload_signature, types.FunctionType
+                )
             if (
                 FunctionDecorator.overload not in info.decorator_kinds
                 and FunctionDecorator.evaluated not in info.decorator_kinds
@@ -7146,10 +7559,23 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                         val,
                         [DataclassTransformExtension(merged_dataclass_transform_info)],
                     )
-                self._set_name_in_scope(
-                    node.name, node, val, record_synthetic_symbol=False
+                name_scope_ctx = (
+                    self.scopes.ignore_topmost_scope()
+                    if sys.version_info >= (3, 12) and node.type_params
+                    else contextlib.nullcontext()
                 )
-                self._record_complete_synthetic_function_symbol(node, info, val)
+                with name_scope_ctx:
+                    self._set_name_in_scope(
+                        node.name,
+                        node,
+                        val,
+                        record_synthetic_symbol=False,
+                        check_incompatible_override=False,
+                    )
+                    self._record_complete_synthetic_function_symbol(
+                        node, info, synthetic_function_value
+                    )
+                    self._check_for_incompatible_overrides(node.name, node, val)
 
             if (
                 node.name in METHODS_ALLOWING_NOTIMPLEMENTED
@@ -7174,7 +7600,14 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     is_classmethod=FunctionDecorator.classmethod
                     in info.decorator_kinds,
                 ),
-                self.active_type_params.push_pep695_scope(info.type_params),
+                self.active_type_params.push_pep695_scope(
+                    info.type_params,
+                    is_native=(
+                        sys.version_info >= (3, 12)
+                        and not isinstance(node, ast.Lambda)
+                        and bool(node.type_params)
+                    ),
+                ),
                 self.active_type_params.allow_in_annotations(
                     function_annotation_identities
                 ),
@@ -7184,6 +7617,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 override(self, "current_function", potential_function),
                 override(self, "expected_return_value", expected_return),
                 override(self, "current_function_info", info),
+                override(self, "current_function_is_direct_method", is_direct_method),
             ):
                 result = self._visit_function_body(info)
 
@@ -7664,7 +8098,10 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     def _signature_for_overload_consistency(
         self, info: FunctionInfo, computed_function: Value
     ) -> ConcreteSignature | None:
-        if FunctionDecorator.overload in info.decorator_kinds:
+        is_property_accessor = self._property_access_kind(info) is not None
+        if is_property_accessor:
+            computed_function = self._undecorated_function_value(info)
+        elif FunctionDecorator.overload in info.decorator_kinds:
             decorators = [
                 decorator
                 for decorator in info.decorators
@@ -7677,6 +8114,10 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         signature = self.signature_from_value(computed_function)
         if isinstance(signature, BoundMethodSignature):
             signature = signature.get_signature(ctx=self)
+        if isinstance(signature, Signature) and is_property_accessor:
+            deprecated = self._deprecation_message_from_decorators(info.decorators)
+            if deprecated is not None:
+                signature = replace(signature, deprecated=deprecated)
         if isinstance(signature, (Signature, OverloadedSignature)):
             return signature
         return None
@@ -7922,18 +8363,44 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     ) -> bool:
         if (
             self.current_class_key is None
-            or not self._is_current_method_receiver_node(node.value)
-            or not self._is_direct_readonly_member(self.current_class_key, node.attr)
+            or not self._is_readonly_member_for_initialization(
+                self.current_class_key, node.attr
+            )
         ):
             return False
         class_object_status = self._is_class_object_attribute_root(root_value)
         if self.current_function_name == "__init__":
-            return class_object_status is not True
-        if self.current_function_name == "__init_subclass__":
-            return class_object_status is not False and self._is_direct_classvar_member(
-                self.current_class_key, node.attr
+            return (
+                self._is_current_method_receiver_node(node.value)
+                and class_object_status is not True
             )
-        return False
+        if self.current_function_name == "__init_subclass__":
+            return (
+                self._is_current_method_receiver_node(node.value)
+                and class_object_status is not False
+                and self._is_classvar_member_for_initialization(
+                    self.current_class_key, node.attr
+                )
+            )
+        function_info = self.current_function_info
+        is_factory_method = self.current_function_is_direct_method and (
+            self.current_function_name == "__new__"
+            or (
+                function_info is not None
+                and FunctionDecorator.classmethod in function_info.decorator_kinds
+            )
+        )
+        if not is_factory_method or class_object_status is not False:
+            return False
+        root_class_key = self._class_key_from_attribute_root_value(root_value)
+        if root_class_key is None:
+            return False
+        # PEP 767 explicitly permits the simpler implementation choice of allowing
+        # writes to any appropriately typed instance in __new__ and classmethods,
+        # without tracking whether the instance came from an approved __new__ call.
+        return self.checker.make_type_object(root_class_key).is_in_mro(
+            self.current_class_key
+        )
 
     def _is_allowed_init_subclass_class_attribute_initialization(
         self, node: ast.Attribute, root_value: Value, attr: TypeObjectAttribute
@@ -8000,7 +8467,12 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             return None
         normalized_members: list[Value] = []
         for member in value.members:
-            normalized = type_from_value(member, self, value.node, suppress_errors=True)
+            if isinstance(member, (InputSigValue, TypeVarTupleBindingValue)):
+                normalized = member
+            else:
+                normalized = type_from_value(
+                    member, self, value.node, suppress_errors=True
+                )
             if (
                 isinstance(normalized, AnyValue)
                 and normalized.source is AnySource.error
@@ -8206,8 +8678,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             if param is None:
                 self._show_error_if_checking(
                     info.node,
-                    "TypeIs must be used on a function taking at least one positional"
-                    " parameter",
+                    "TypeIs must be used on a function taking at least one positional parameter",
                     error_code=ErrorCode.invalid_typeguard,
                 )
                 continue
@@ -8228,8 +8699,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             if param is None:
                 self._show_error_if_checking(
                     info.node,
-                    "TypeGuard must be used on a function taking at least one"
-                    " positional parameter",
+                    "TypeGuard must be used on a function taking at least one positional parameter",
                     error_code=ErrorCode.invalid_typeguard,
                 )
 
@@ -8721,7 +9191,9 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         else:
             return
         generic_params = self.checker.get_type_parameters(val)
-        if not generic_params:
+        if not generic_params or all(
+            type_param.default is not None for type_param in generic_params
+        ):
             return
         self.show_error(
             node,
@@ -9816,6 +10288,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         values = []
         constraint = NULL_CONSTRAINT
         definite_value = None
+        all_operands_definite = True
         short_circuited = False
         should_warn_on_short_circuit = False
         has_reported_unreachable_operand = False
@@ -9847,6 +10320,8 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                         condition, check_boolability=not is_last
                     )
                 new_def_val = _extract_definite_value(new_value)
+                if new_def_val is None:
+                    all_operands_definite = False
                 new_truthiness = _extract_unreachable_condition_value(new_value)
                 if is_and and new_def_val is False:
                     definite_value = False
@@ -9879,6 +10354,8 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
 
         self.scopes.combine_subscopes(scopes)
         out = unite_values(*values)
+        if definite_value is None and all_operands_definite:
+            definite_value = is_and
         if definite_value is not None:
             out = annotate_value(out, [DefiniteValueExtension(definite_value)])
         if is_and:
@@ -9950,8 +10427,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         lhs_shown = lhs
         rhs_shown = rhs
         for ignored_extension in (
-            SysPlatformExtension,
-            SysVersionInfoExtension,
+            RuntimeEnvironmentExtension,
             ConstraintExtension,
             DefiniteValueExtension,
         ):
@@ -10010,21 +10486,11 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         rhs_constraint = extract_constraints(rhs)
         rhs = replace_fallback(rhs)
         definite_value = None
-        if isinstance(lhs, AnnotatedValue):
-            if (
-                SYS_PLATFORM_EXTENSION in lhs.metadata
-                and isinstance(rhs, KnownValue)
-                and isinstance(op, (ast.Eq, ast.NotEq))
-            ):
-                op_func, _, _ = COMPARATOR_TO_OPERATOR[type(op)]
-                definite_value = op_func(sys.platform, rhs.val)
-            elif (
-                SYS_VERSION_INFO_EXTENSION in lhs.metadata
-                and isinstance(rhs, KnownValue)
-                and isinstance(op, (ast.Gt, ast.GtE, ast.Lt, ast.LtE))
-            ):
-                op_func, _, _ = COMPARATOR_TO_OPERATOR[type(op)]
-                definite_value = op_func(sys.version_info, rhs.val)
+        environment = _runtime_environment_from_value(lhs)
+        if environment is not None:
+            definite_value = _evaluate_runtime_environment_comparison(
+                environment, op, rhs
+            )
         lhs = replace_fallback(lhs)
         if isinstance(lhs_constraint, PredicateProvider) and isinstance(
             rhs, KnownValue
@@ -10621,8 +11087,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             if isinstance(can_assign, CanAssignError):
                 self._show_error_if_checking(
                     node,
-                    f"Cannot send {send_type} to a generator (expected"
-                    f" {expected_send})",
+                    f"Cannot send {send_type} to a generator (expected {expected_send})",
                     error_code=ErrorCode.incompatible_yield,
                     detail=can_assign.display(),
                 )
@@ -10662,8 +11127,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         if isinstance(can_assign, CanAssignError):
             self._show_error_if_checking(
                 node,
-                f"Cannot assign value of type {value} to yield expression of type"
-                f" {yield_type}",
+                f"Cannot assign value of type {value} to yield expression of type {yield_type}",
                 error_code=ErrorCode.incompatible_yield,
                 detail=can_assign.display(),
             )
@@ -11819,13 +12283,22 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         if self.scopes.scope_type() is ScopeType.class_scope:
             self._record_namedtuple_class_field(node)
 
-        # TODO: handle TypeAlias and ClassVar
         is_final = Qualifier.Final in qualifiers
         has_classvar = Qualifier.ClassVar in qualifiers
         if has_classvar and self.scopes.scope_type() != ScopeType.class_scope:
             self._show_error_if_checking(
                 node.annotation,
                 "ClassVar can only be used for assignments in class body",
+                error_code=ErrorCode.invalid_qualifier,
+            )
+        if (
+            has_classvar
+            and self.current_tobj is not None
+            and self.current_tobj.is_direct_namedtuple()
+        ):
+            self._show_error_if_checking(
+                node.annotation,
+                "ClassVar cannot be used for NamedTuple fields",
                 error_code=ErrorCode.invalid_qualifier,
             )
         if (
@@ -11848,6 +12321,20 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 node.target
             ) and isinstance(node.target, ast.Attribute):
                 readonly_name = node.target.attr
+        readonly_protocol_initializer = (
+            readonly_name is not None
+            and node.value is not None
+            and isinstance(node.target, ast.Name)
+            and self.scopes.scope_type() == ScopeType.class_scope
+            and self.current_tobj is not None
+            and self.current_tobj.is_protocol()
+        )
+        if readonly_protocol_initializer:
+            self._show_error_if_checking(
+                node.value,
+                "Read-only protocol attributes cannot have an initializer",
+                error_code=ErrorCode.incompatible_assignment,
+            )
         if (
             readonly_name is None
             and self.scopes.scope_type() == ScopeType.class_scope
@@ -11980,8 +12467,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                         if isinstance(can_assign, CanAssignError):
                             self._show_error_if_checking(
                                 node,
-                                f"Incompatible assignment: expected {expected_type}, got"
-                                f" {value}",
+                                f"Incompatible assignment: expected {expected_type}, got {value}",
                                 error_code=ErrorCode.incompatible_assignment,
                                 detail=can_assign.display(),
                             )
@@ -12103,9 +12589,13 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 )
             elif is_class_annotation_without_value and not has_classvar:
                 is_instance_only = True
+            elif readonly_protocol_initializer:
+                is_instance_only = True
             self._set_complete_synthetic_class_symbol(
                 node.target.id,
-                initializer=initializer_value,
+                initializer=(
+                    None if readonly_protocol_initializer else initializer_value
+                ),
                 node=node,
                 annotation=ann_assign_declared_type,
                 qualifiers=frozenset(symbol_qualifiers),
@@ -12117,6 +12607,14 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     and self._is_enum_class_key(self.current_class_key)
                 ),
             )
+            if readonly_protocol_initializer:
+                self._update_synthetic_declared_symbol(
+                    node.target.id,
+                    annotation=ann_assign_declared_type,
+                    add_qualifiers={Qualifier.ReadOnly},
+                    is_instance_only=True,
+                    initializer=None,
+                )
 
         with (
             override(self, "being_assigned", value),
@@ -12161,7 +12659,26 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             self._update_synthetic_declared_symbol(
                 node.target.attr, add_qualifiers={Qualifier.Final}
             )
-        if readonly_name is not None and not (
+        is_instance_attribute_declaration = (
+            ann_assign_declared_type is not None
+            and isinstance(node.target, ast.Attribute)
+            and self._is_allowed_readonly_annotation_target(node.target)
+        )
+        if is_instance_attribute_declaration:
+            assert isinstance(node.target, ast.Attribute)
+            self._update_synthetic_declared_symbol(
+                node.target.attr,
+                annotation=ann_assign_declared_type,
+                add_qualifiers=(
+                    {Qualifier.ReadOnly} if readonly_name == node.target.attr else ()
+                ),
+                is_instance_only=True,
+                initializer=initializer_value,
+            )
+            self._check_for_incompatible_overrides(
+                node.target.attr, node, ann_assign_declared_type, allow_collecting=True
+            )
+        elif readonly_name is not None and not (
             self.scopes.scope_type() == ScopeType.class_scope
             and isinstance(node.target, ast.Name)
         ):
@@ -12239,12 +12756,54 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         legacy_allowed_identities: set[object] | None = None,
     ) -> Sequence[TypeParam]:
         type_param_values = []
-        for param in type_params:
-            value = self.visit(param)
+        first_typevartuple: TypeVarTupleParam | None = None
+        for index, param in enumerate(type_params):
+            name = getattr(param, "name", None)
+            if (
+                isinstance(name, str)
+                and self.active_type_params.get_type_param_by_name(name) is not None
+            ):
+                self._show_error_if_checking(
+                    param,
+                    f"Type parameter {name!r} is already in use by an outer scope",
+                    error_code=ErrorCode.invalid_type_parameter,
+                )
+
+            later_names = {
+                later_name
+                for later_param in type_params[index + 1 :]
+                if isinstance((later_name := getattr(later_param, "name", None)), str)
+            }
+            bound = getattr(param, "bound", None)
+            references_later_param = bound is not None and any(
+                name_node.id in later_names
+                for name_node, _ in _iter_loaded_name_nodes(
+                    bound, allow_string_parse=True
+                )
+            )
+            if references_later_param:
+                self._show_error_if_checking(
+                    param,
+                    "Type parameter bound cannot reference a later type parameter",
+                    error_code=ErrorCode.invalid_type_parameter,
+                )
+                with self.catch_errors():
+                    value = self.visit(param)
+            else:
+                value = self.visit(param)
             extracted = _type_param_value_from_value(value, self)
             if extracted is None:
                 assert False, f"unexpected type parameter value: {value!r}"
             type_param_values.append(extracted)
+            if isinstance(extracted, TypeVarTupleParam):
+                if first_typevartuple is None:
+                    first_typevartuple = extracted
+                else:
+                    self._show_error_if_checking(
+                        param,
+                        "Only one TypeVarTuple may appear in a type parameter list",
+                        error_code=ErrorCode.invalid_type_parameter,
+                    )
             if legacy_allowed_identities is not None:
                 legacy_allowed_identities.add(extracted.typevar)
         return type_param_values
@@ -12649,7 +13208,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 )
             else:
                 legacy_message = (
-                    "Type alias must declare type parameters in the" " type statement"
+                    "Type alias must declare type parameters in the type statement"
                 )
             legacy_type_param_ctx = self.active_type_params.reject_legacy_type_params(
                 legacy_message,
@@ -12700,7 +13259,9 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             resolved, _ = self.resolve_name(root, error_node=root, suppress_errors=True)
             return isinstance(resolved, AnyValue) and resolved.source is AnySource.error
 
-        def _type_from_pep695_type_param_expr(self, node: ast.expr) -> Value:
+        def _type_from_pep695_type_param_expr(
+            self, node: ast.expr, *, suppress_errors: bool = False
+        ) -> Value:
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 return type_from_value(
                     KnownValue(node.value), self, node, suppress_errors=True
@@ -12709,7 +13270,67 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 return type_from_value(
                     KnownValue(ast.unparse(node)), self, node, suppress_errors=True
                 )
-            return type_from_value(self.visit(node), self, node)
+            with override(self, "_treat_type_param_names_as_types", True):
+                value = self.visit(node)
+            return type_from_value(value, self, node, suppress_errors=suppress_errors)
+
+        def _paramspec_default_from_pep695_expr(self, node: ast.expr) -> Value:
+            if isinstance(node, ast.Constant) and node.value is Ellipsis:
+                return KnownValue(Ellipsis)
+            if isinstance(node, ast.List):
+                members: list[tuple[bool, Value]] = []
+                for member_node in node.elts:
+                    member = self._type_from_pep695_type_param_expr(
+                        member_node, suppress_errors=True
+                    )
+                    if (
+                        isinstance(member, AnyValue)
+                        and member.source is AnySource.error
+                    ) or has_invalid_typevar_default_kind(member):
+                        self._show_error_if_checking(
+                            member_node,
+                            "Invalid type in ParamSpec default",
+                            error_code=ErrorCode.invalid_type_parameter_default,
+                        )
+                        member = AnyValue(AnySource.error)
+                    members.append((False, member))
+                return SequenceValue(list, members)
+            default = self._type_from_pep695_type_param_expr(node, suppress_errors=True)
+            if isinstance(default, InputSigValue) and isinstance(
+                default.input_sig, ParamSpecParam
+            ):
+                return default
+            self._show_error_if_checking(
+                node,
+                "ParamSpec default must be a list of types, ellipsis, or ParamSpec",
+                error_code=ErrorCode.invalid_type_parameter_default,
+            )
+            return AnyValue(AnySource.error)
+
+        def _typevartuple_default_from_pep695_expr(self, node: ast.expr) -> Value:
+            if not isinstance(node, ast.Starred):
+                self._show_error_if_checking(
+                    node,
+                    "TypeVarTuple default must be an unpacked tuple or TypeVarTuple",
+                    error_code=ErrorCode.invalid_type_parameter_default,
+                )
+                return AnyValue(AnySource.error)
+            unpacked = self._type_from_pep695_type_param_expr(
+                node.value, suppress_errors=True
+            )
+            members = (
+                None
+                if isinstance(unpacked, AnyValue) and unpacked.source is AnySource.error
+                else get_typevartuple_members(unpacked)
+            )
+            if members is None:
+                self._show_error_if_checking(
+                    node,
+                    "TypeVarTuple default must be an unpacked tuple or TypeVarTuple",
+                    error_code=ErrorCode.invalid_type_parameter_default,
+                )
+                return AnyValue(AnySource.error)
+            return TypeVarTupleBindingValue(tuple(members))
 
         def _pep695_type_param_expr_contains_type_param(self, node: ast.AST) -> bool:
             for subnode, _ in _iter_loaded_name_nodes(node):
@@ -12752,8 +13373,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     )
                 else:
                     legacy_param_message = (
-                        "Type alias must declare type parameters in the"
-                        " type statement"
+                        "Type alias must declare type parameters in the type statement"
                     )
                 with (
                     self.scopes.add_scope(
@@ -12868,7 +13488,19 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                         )
             if sys.version_info >= (3, 13):
                 if node.default_value is not None:
-                    default = self._type_from_pep695_type_param_expr(node.default_value)
+                    default = self._type_from_pep695_type_param_expr(
+                        node.default_value, suppress_errors=True
+                    )
+                    if (
+                        isinstance(default, AnyValue)
+                        and default.source is AnySource.error
+                    ) or has_invalid_typevar_default_kind(default):
+                        self._show_error_if_checking(
+                            node.default_value,
+                            "TypeVar default must be a type or TypeVar",
+                            error_code=ErrorCode.invalid_type_parameter_default,
+                        )
+                        default = AnyValue(AnySource.error)
             maybe_runtime_typevar = self._get_runtime_type_param_for_current_scope(
                 node.name, expected_kind="TypeVar"
             )
@@ -12892,6 +13524,9 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
 
         def visit_ParamSpec(self, node: ast.ParamSpec) -> Value:
             owner = self.active_type_params.current_owner()
+            default = None
+            if sys.version_info >= (3, 13) and node.default_value is not None:
+                default = self._paramspec_default_from_pep695_expr(node.default_value)
             maybe_runtime_param_spec = self._get_runtime_type_param_for_current_scope(
                 node.name, expected_kind="ParamSpec"
             )
@@ -12899,12 +13534,21 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 ps = typing.ParamSpec(node.name)
             else:
                 ps = typing.cast(Any, maybe_runtime_param_spec)
-            typevar = InputSigValue(ParamSpecParam(ps, owner=owner))
+            typevar = InputSigValue(
+                ParamSpecParam(
+                    ps, owner=owner, default=default, variance=Variance.INFERRED
+                )
+            )
             self._set_name_in_scope(node.name, node, typevar)
             return typevar
 
         def visit_TypeVarTuple(self, node: ast.TypeVarTuple) -> Value:
             owner = self.active_type_params.current_owner()
+            default = None
+            if sys.version_info >= (3, 13) and node.default_value is not None:
+                default = self._typevartuple_default_from_pep695_expr(
+                    node.default_value
+                )
             maybe_runtime_typevar_tuple = (
                 self._get_runtime_type_param_for_current_scope(
                     node.name, expected_kind="TypeVarTuple"
@@ -12914,7 +13558,11 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 tv = typing.cast(Any, getattr(typing, "TypeVarTuple"))(node.name)
             else:
                 tv = typing.cast(Any, maybe_runtime_typevar_tuple)
-            typevar = TypeVarTupleValue(TypeVarTupleParam(tv, owner=owner))
+            typevar = TypeVarTupleValue(
+                TypeVarTupleParam(
+                    tv, owner=owner, default=default, variance=Variance.INFERRED
+                )
+            )
             self._set_name_in_scope(node.name, node, typevar)
             return typevar
 
@@ -13147,7 +13795,9 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     ) -> Value:
         value = root_composite.value
         index = index_composite.value
-        if not TypedValue(slice).is_assignable(index, self):
+        if isinstance(
+            index, (InputSigValue, TypeVarTupleBindingValue)
+        ) or not TypedValue(slice).is_assignable(index, self):
             value = self._maybe_replace_tuple_subtype_with_tuple_sequence(value)
         root_composite = Composite(value, root_composite.varname, root_composite.node)
 
@@ -13460,6 +14110,14 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             return None
 
         def _normalize_member(member: Value) -> Value:
+            if (
+                isinstance(member, PartialValue)
+                and member.operation is PartialValueOperation.UNPACK
+            ):
+                unpacked = _normalize_member(member.root)
+                unpacked_members = get_typevartuple_members(unpacked)
+                if unpacked_members is not None:
+                    return TypeVarTupleBindingValue(unpacked_members)
             normalized = type_from_value(member, self, node, suppress_errors=True)
             if (
                 isinstance(normalized, AnyValue)
@@ -13491,7 +14149,27 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             return None
 
         members = self._maybe_unpack_tuple(index)
-        normalized_members = tuple(_normalize_member(member) for member in members)
+        normalized_members_list = [_normalize_member(member) for member in members]
+        slice_nodes = (
+            list(node.slice.elts) if isinstance(node.slice, ast.Tuple) else [node.slice]
+        )
+        if len(slice_nodes) == len(normalized_members_list):
+            for i, slice_member in enumerate(slice_nodes):
+                if not isinstance(slice_member, ast.Starred):
+                    continue
+                unpacked = normalized_members_list[i]
+                if (
+                    isinstance(unpacked, TypeVarTupleBindingValue)
+                    and len(unpacked.binding) == 1
+                    and not unpacked.binding[0][0]
+                ):
+                    unpacked = unpacked.binding[0][1]
+                unpacked_members = get_typevartuple_members(unpacked)
+                if unpacked_members is not None:
+                    normalized_members_list[i] = TypeVarTupleBindingValue(
+                        unpacked_members
+                    )
+        normalized_members = tuple(normalized_members_list)
         tobj = self.checker.make_type_object(synthetic_typ)
         type_parameters = tobj.get_declared_type_params()
         has_explicit_class_getitem = "__class_getitem__" in tobj.get_declared_symbols()
@@ -13879,11 +14557,11 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             return Composite(self.being_assigned, composite, node)
         elif isinstance(node.ctx, ast.Load):
             root_composite = self._get_locally_narrowed_composite(root_composite, node)
-            partial_paramspec_component = self._partial_paramspec_component(
+            paramspec_component = self._paramspec_component(
                 root_composite.value, node.attr
             )
-            if partial_paramspec_component is not None:
-                return Composite(partial_paramspec_component, composite, node)
+            if paramspec_component is not None:
+                return Composite(paramspec_component, composite, node)
             if self.in_annotation and isinstance(root_composite.value, KnownValue):
                 try:
                     attr_value = getattr(root_composite.value.val, node.attr)
@@ -13909,7 +14587,9 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 use_fallback=True,
                 ignore_none=self.options.get_value_for(IgnoreNoneAttributes),
             )
-            self._check_deprecated_property_getter(node, root_composite.value)
+            self._check_deprecated_property_accessor(
+                node, root_composite.value, PropertyAccessKind.read
+            )
             self.check_deprecation(node, value)
             if self._should_use_varname_value(value):
                 varname_value = self.checker.maybe_get_variable_name_value(node.attr)
@@ -13927,6 +14607,25 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     value = annotate_value(value, [SYS_PLATFORM_EXTENSION])
                 elif node.attr == "version_info":
                     value = annotate_value(value, [SYS_VERSION_INFO_EXTENSION])
+                elif node.attr == "implementation":
+                    value = annotate_value(
+                        value,
+                        [
+                            RuntimeEnvironmentExtension(
+                                RuntimeEnvironment.sys_implementation
+                            )
+                        ],
+                    )
+            elif (
+                _runtime_environment_from_value(root_composite.value)
+                is RuntimeEnvironment.sys_implementation
+            ):
+                if node.attr == "name":
+                    value = annotate_value(value, [SYS_IMPLEMENTATION_NAME_EXTENSION])
+                elif node.attr == "version":
+                    value = annotate_value(
+                        value, [SYS_IMPLEMENTATION_VERSION_EXTENSION]
+                    )
             elif isinstance(root_composite.value, KnownValue) and isinstance(
                 root_composite.value.val, types.ModuleType
             ):
@@ -13940,16 +14639,23 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             self.show_error(node, "Unknown context", ErrorCode.unexpected_node)
             return Composite(AnyValue(AnySource.error), composite, node)
 
-    def _partial_paramspec_component(self, value: Value, attr: str) -> Value | None:
-        if attr not in ("args", "kwargs") or not isinstance(value, PartialCallValue):
+    def _paramspec_component(self, value: Value, attr: str) -> Value | None:
+        if attr not in ("args", "kwargs"):
             return None
-        runtime_value = replace_fallback(value.runtime_value)
-        if not (
-            isinstance(runtime_value, TypedValue)
-            and is_typing_name(runtime_value.typ, "ParamSpec")
+        if isinstance(value, InputSigValue) and isinstance(
+            value.input_sig, ParamSpecParam
         ):
+            type_param = value.input_sig
+        elif isinstance(value, PartialCallValue):
+            runtime_value = replace_fallback(value.runtime_value)
+            if not (
+                isinstance(runtime_value, TypedValue)
+                and is_typing_name(runtime_value.typ, "ParamSpec")
+            ):
+                return None
+            type_param = make_type_param_from_value(value, visitor=self)
+        else:
             return None
-        type_param = make_type_param_from_value(value, visitor=self)
         if not isinstance(type_param, ParamSpecParam):
             return None
         if attr == "args":
@@ -14039,6 +14745,10 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         )
         if not has_precise_attribute_type:
             return None
+        if attr.symbol.property_info is not None:
+            # Assignment calls the setter, but a subsequent read still has the
+            # getter's type; do not narrow the property to the assigned value.
+            return attr.value
         if self.being_assigned is None:
             return attr.value
         if transformed_attribute_types is not None:
@@ -14134,6 +14844,9 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         self, node: ast.Attribute, root: SimpleType, *, is_deletion: bool = False
     ) -> None:
         wording = "delete" if is_deletion else "assign to"
+        property_access_kind = (
+            PropertyAccessKind.delete if is_deletion else PropertyAccessKind.write
+        )
         if isinstance(root, AnyValue):
             return  # always ok
         elif isinstance(root, UnboundMethodValue):
@@ -14177,7 +14890,13 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     return
         attr = tobj.get_attribute(
             node.attr,
-            AttributePolicy(on_class=on_class, receiver=root, visitor=self, node=node),
+            AttributePolicy(
+                on_class=on_class,
+                receiver=root,
+                visitor=self,
+                node=node,
+                property_access=property_access_kind,
+            ),
         )
         if attr is None:
             if (
@@ -14223,14 +14942,19 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 error_code=ErrorCode.incompatible_assignment,
             )
             return
-        if attr.symbol.property_info is not None and not attr.symbol.property_info.fset:
-            self._show_error_if_checking(
-                node,
-                f"Cannot {wording} read-only property {node.attr!r}",
-                error_code=ErrorCode.incompatible_assignment,
-            )
-            return
-        self._check_deprecated_property_setter(node, root)
+        if attr.symbol.property_info is not None:
+            accessor = attr.symbol.property_info.get_accessor(property_access_kind)
+            if accessor is None:
+                message = (
+                    f"Cannot delete property {node.attr!r} without a deleter"
+                    if is_deletion
+                    else f"Cannot assign to read-only property {node.attr!r}"
+                )
+                self._show_error_if_checking(
+                    node, message, error_code=ErrorCode.incompatible_assignment
+                )
+                return
+        self._check_deprecated_property_accessor(node, root, property_access_kind)
         if (
             attr.symbol.is_readonly
             and not self._is_allowed_readonly_attribute_initialization(node, root)
@@ -14261,11 +14985,35 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         if self._check_final_attribute_assignment(node, attr, wording):
             return
         if is_deletion:
+            if attr.is_property:
+                self.get_call_result(attr.value, (root,), node=node)
+                return
             self._show_error_if_checking(
                 node,
                 f"Cannot delete attribute {node.attr!r}",
                 error_code=ErrorCode.incompatible_assignment,
             )
+            return
+        if attr.is_property:
+            if self.being_assigned is not None:
+                self.get_call_result(attr.value, (root, self.being_assigned), node=node)
+                self._record_type_attr_set_for_value(
+                    root, node.attr, node, self.being_assigned
+                )
+                self._record_synthetic_attr_set(node, root)
+            return
+        if (
+            self.ann_assign_type is not None
+            and self._is_allowed_readonly_annotation_target(node)
+        ):
+            # The initializer was already checked against this declaration's
+            # annotation in visit_AnnAssign. Do not compare the annotation again
+            # with the synthetic attribute created from the same declaration;
+            # doing so can incorrectly compare Self with its current class.
+            self._record_type_attr_set_for_value(
+                root, node.attr, node, self.being_assigned
+            )
+            self._record_synthetic_attr_set(node, root)
             return
         transformed_attribute_types = self._get_transformed_attribute_types(
             attr.raw_value
@@ -14353,36 +15101,20 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         )
         return True
 
-    def _check_deprecated_property_getter(
-        self, node: ast.Attribute, root_value: Value
-    ) -> None:
-        if self._is_class_object_attribute_root(root_value) is True:
-            return
-        message = self._property_deprecation_message(
-            root_value, node.attr, is_setter=False
-        )
-        if message is None:
-            return
-        self._show_error_if_checking(
-            node,
-            f"Property getter {node.attr!r} is deprecated: {message}",
-            error_code=ErrorCode.deprecated,
-        )
-
     # TODO: move relevant information into the type object
-    def _check_deprecated_property_setter(
-        self, node: ast.Attribute, root_value: Value
+    def _check_deprecated_property_accessor(
+        self, node: ast.Attribute, root_value: Value, access_kind: PropertyAccessKind
     ) -> None:
         if self._is_class_object_attribute_root(root_value) is True:
             return
         message = self._property_deprecation_message(
-            root_value, node.attr, is_setter=True
+            root_value, node.attr, access_kind=access_kind
         )
         if message is None:
             return
         self._show_error_if_checking(
             node,
-            f"Property setter {node.attr!r} is deprecated: {message}",
+            f"Property {access_kind.value} {node.attr!r} is deprecated: {message}",
             error_code=ErrorCode.deprecated,
         )
 
@@ -14400,7 +15132,11 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             yield class_key
 
     def _deprecation_message_for_attribute(
-        self, root_value: Value, attr_name: str, *, is_property: bool, is_setter: bool
+        self,
+        root_value: Value,
+        attr_name: str,
+        *,
+        property_access_kind: PropertyAccessKind | None,
     ) -> str | None:
         for class_key in self._iter_distinct_attribute_root_class_keys(root_value):
             match = self._get_type_object_attribute_match_for_class_key(
@@ -14410,17 +15146,13 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 continue
             _, attribute = match
             symbol = attribute.symbol
-            if is_property:
+            if property_access_kind is not None:
                 if symbol.property_info is None:
                     continue
-                if is_setter:
-                    if symbol.property_info.fset is None:
-                        return None
-                    return symbol.property_info.fset.deprecation_message
-                else:
-                    if symbol.property_info.fget is None:
-                        return None
-                    return symbol.property_info.fget.deprecation_message
+                accessor = symbol.property_info.get_accessor(property_access_kind)
+                if accessor is None:
+                    return None
+                return accessor.deprecation_message
             if symbol.property_info is not None:
                 continue
             if symbol.deprecation_message is not None:
@@ -14433,14 +15165,14 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         self, root_value: Value, attr_name: str
     ) -> str | None:
         return self._deprecation_message_for_attribute(
-            root_value, attr_name, is_property=False, is_setter=False
+            root_value, attr_name, property_access_kind=None
         )
 
     def _property_deprecation_message(
-        self, root_value: Value, attr_name: str, *, is_setter: bool
+        self, root_value: Value, attr_name: str, *, access_kind: PropertyAccessKind
     ) -> str | None:
         return self._deprecation_message_for_attribute(
-            root_value, attr_name, is_property=True, is_setter=is_setter
+            root_value, attr_name, property_access_kind=access_kind
         )
 
     def _property_attr_candidates(
@@ -14486,6 +15218,9 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         is_special_lookup = (
             self_value is not None and attr.startswith("__") and attr.endswith("__")
         )
+        paramspec_component = self._paramspec_component(root_composite.value, attr)
+        if paramspec_component is not None:
+            return paramspec_component
         if (
             isinstance(root_composite.value, PartialValue)
             and root_composite.value.operation is PartialValueOperation.SUBSCRIPT
@@ -14822,6 +15557,13 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         return_value = self.check_call(
             node, callee_wrapped, args, keywords, allow_call=self.in_annotation
         )
+        definite_value = _evaluate_runtime_environment_call(
+            callee_wrapped, args, keywords
+        )
+        if definite_value is not None:
+            return_value = annotate_value(
+                return_value, [DefiniteValueExtension(definite_value)]
+            )
 
         if self._is_checking():
             self.yield_checker.record_call(callee_wrapped, node)
@@ -15043,7 +15785,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 self._show_error_if_checking(
                     node,
                     "the bound and default are incompatible",
-                    error_code=ErrorCode.invalid_annotation,
+                    error_code=ErrorCode.invalid_type_parameter_default,
                 )
                 return
         if typevar.typevar_param.constraints:
@@ -15104,7 +15846,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             self._show_error_if_checking(
                 node,
                 "TypeVar default must be one of its constraints",
-                error_code=ErrorCode.invalid_annotation,
+                error_code=ErrorCode.invalid_type_parameter_default,
             )
 
     def get_call_result(
@@ -15433,10 +16175,22 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     for member in callee.members
                 ]
             else:
-                type_args = [
-                    type_from_value(member, self, node, suppress_errors=True)
-                    for member in callee.members
-                ]
+                type_params = self.checker.get_type_parameters(origin)
+                if type_params:
+                    annotation_ctx = DefaultContext(visitor=self, node=node)
+                    type_args = normalize_paramspec_generic_args(
+                        type_params,
+                        type_generic_args_from_members(
+                            type_params, callee.members, annotation_ctx
+                        ),
+                        annotation_ctx,
+                        node=node,
+                    )
+                else:
+                    type_args = [
+                        type_from_value(member, self, node, suppress_errors=True)
+                        for member in callee.members
+                    ]
         else:
             return return_value
         type_args = [promote_constructor_type_arg(arg) for arg in type_args]
@@ -15606,7 +16360,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         if self.attribute_checker is not None:
             self.attribute_checker.record_class_examined(cls)
 
-    def _record_class_body_attributes(self, node: ast.ClassDef, cls: type) -> None:
+    def _record_class_body_attributes(self, node: ast.ClassDef, cls: ClassKey) -> None:
         if self.attribute_checker is None:
             return
         for attr_name in _class_body_attribute_names(node):
@@ -15630,11 +16384,11 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 typ, attr_name, node, value, is_synthetic=is_synthetic
             )
 
-    def _attribute_write_types_for_value(self, value: Value) -> set[type]:
+    def _attribute_write_types_for_value(self, value: Value) -> set[ClassKey]:
         if isinstance(value, AnnotatedValue):
             return self._attribute_write_types_for_value(value.value)
         if isinstance(value, TypeVarValue):
-            if value.typevar_param.is_self and isinstance(self.current_class, type):
+            if value.typevar_param.is_self and self.current_class is not None:
                 return {self.current_class}
             bound = value.typevar_param.bound
             if bound is None:
@@ -15648,9 +16402,9 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 for typ in self._attribute_write_types_for_value(subval)
             }
         if isinstance(value, TypedValue):
-            return {value.typ} if isinstance(value.typ, type) else set()
+            return {value.typ}
         if isinstance(value, GenericValue):
-            return {value.typ} if isinstance(value.typ, type) else set()
+            return {value.typ}
         if isinstance(value, KnownValue) and not isinstance(value.val, type):
             return {type(value.val)}
         return set()
@@ -16735,6 +17489,8 @@ def is_typing_object(value: object, typing_name: str) -> bool:
 def _type_param_value_from_value(
     value: Value, visitor: NameCheckVisitor
 ) -> TypeParam | None:
+    if isinstance(value, SyntheticTypeFormValue):
+        return _type_param_value_from_value(value.inner_type, visitor)
     if isinstance(value, TypeVarValue):
         return value.typevar_param
     if isinstance(value, TypeVarTupleValue):
@@ -16763,6 +17519,25 @@ def _mangle_class_attribute_name(class_name: str, attribute_name: str) -> str:
     if attribute_name.startswith("__") and not attribute_name.endswith("__"):
         return f"_{class_name}{attribute_name}"
     return attribute_name
+
+
+def _property_mutator(node: FunctionNode) -> tuple[PropertyAccessKind, str] | None:
+    if isinstance(node, ast.Lambda):
+        return None
+    for decorator in node.decorator_list:
+        # TODO: this is not a precise way to recognize property mutators
+        if (
+            isinstance(decorator, ast.Attribute)
+            and decorator.attr in {"setter", "deleter"}
+            and isinstance(decorator.value, ast.Name)
+        ):
+            access_kind = (
+                PropertyAccessKind.write
+                if decorator.attr == "setter"
+                else PropertyAccessKind.delete
+            )
+            return access_kind, decorator.value.id
+    return None
 
 
 def _class_body_attribute_names(node: ast.ClassDef) -> Iterable[str]:
@@ -16795,7 +17570,7 @@ def _attribute_names_from_assignment_target(
 def _value_contains_self(value: Value | None) -> bool:
     if value is None:
         return False
-    for subvalue in value.walk_values():
+    for subvalue in value.walk_unique_values():
         if is_self_typevar_value(subvalue):
             return True
     return False

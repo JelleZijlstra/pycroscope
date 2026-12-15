@@ -19,9 +19,11 @@ from pycroscope.signature import (
     BoundArgs,
     CheckCallContext,
     ConcreteSignature,
+    MaybeSignature,
     OverloadedSignature,
     ParameterKind,
     Signature,
+    as_concrete_signature,
     preprocess_args,
 )
 from pycroscope.stacked_scopes import Composite
@@ -65,7 +67,7 @@ from pycroscope.value import (
     replace_fallback,
 )
 
-GetSignature = Callable[[Value], object]
+GetSignature = Callable[[Value], MaybeSignature]
 
 
 @dataclass(frozen=True)
@@ -123,8 +125,8 @@ def _determine_signatures(
     signatures = []
     noncallable = []
     for member in callee.vals:
-        signature = get_signature(member)
-        if isinstance(signature, (Signature, OverloadedSignature)):
+        signature = as_concrete_signature(get_signature(member), ctx=ctx.can_assign_ctx)
+        if signature is not None:
             signatures.append(signature)
         elif _is_definitely_non_callable(member, ctx.can_assign_ctx):
             noncallable.append(member)
@@ -699,6 +701,10 @@ def _materialize_actual_arguments(
         keywords=keywords,
         star_args=star_args,
         star_kwargs=star_kwargs,
+        typed_dict_extra_items=tuple(
+            replace(extra, value=materialize(extra.value, ctx.can_assign_ctx))
+            for extra in actual_args.typed_dict_extra_items
+        ),
     )
 
 
@@ -712,6 +718,10 @@ def _actual_arguments_key(actual_args: ActualArguments) -> tuple[str, ...]:
         pieces.append(f"*={actual_args.star_args}")
     if actual_args.star_kwargs is not None:
         pieces.append(f"**={actual_args.star_kwargs}")
+    pieces.extend(
+        f"**={extra.value} except {sorted(extra.excluded_keys)}"
+        for extra in actual_args.typed_dict_extra_items
+    )
     return tuple(pieces)
 
 

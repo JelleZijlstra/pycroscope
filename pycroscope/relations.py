@@ -136,6 +136,10 @@ class RelationContext:
     original_left: GradualType | None = None
     original_right: GradualType | None = None
     relation_goals: tuple[object, ...] = ()
+    inference_mode: bool = False
+
+    def should_infer_type_params(self) -> bool:
+        return self.inference_mode or self.inferables is not None
 
     def with_relation(
         self, relation: Literal[Relation.SUBTYPE, Relation.ASSIGNABLE]
@@ -191,10 +195,17 @@ def _make_relation_cache_key(
     right: Value,
     relation: Relation,
     inferables: tuple[TypeParam, ...] | None = None,
+    inference_mode: bool = False,
 ) -> tuple[
-    tuple[str, object], tuple[str, object], Relation, tuple[TypeParam, ...] | None
+    tuple[str, object], tuple[str, object], Relation, tuple[TypeParam, ...] | None, bool
 ]:
-    return (_relation_key_piece(left), _relation_key_piece(right), relation, inferables)
+    return (
+        _relation_key_piece(left),
+        _relation_key_piece(right),
+        relation,
+        inferables,
+        inference_mode,
+    )
 
 
 def _get_cached_relation_result(
@@ -312,7 +323,11 @@ def _has_relation(
     left = gradualize(left)
     right = gradualize(right)
     key = _make_relation_cache_key(
-        left, right, relation_ctx.relation, relation_ctx.inferables
+        left,
+        right,
+        relation_ctx.relation,
+        relation_ctx.inferables,
+        relation_ctx.inference_mode,
     )
     if key in relation_ctx.relation_goals:
         return {}
@@ -595,10 +610,7 @@ def _has_relation_impl(
 
     # SyntheticTypeFormValue
     if isinstance(left, SyntheticTypeFormValue):
-        if left == right:
-            return {}
-        else:
-            return CanAssignError(f"{right} is not {relation.description} {left}")
+        return _has_relation(gradualize(left.get_fallback_value()), right, relation_ctx)
     if isinstance(right, SyntheticTypeFormValue):
         return _has_relation(
             left,
@@ -1028,8 +1040,7 @@ def _has_relation_impl(
             for is_many, member in left.members:
                 if not is_many:
                     return CanAssignError(
-                        f"{right} may be empty and cannot satisfy"
-                        f" known-non-empty {left}"
+                        f"{right} may be empty and cannot satisfy known-non-empty {left}"
                     )
                 can_assign = relation_ctx.has_relation(member, right_member)
                 if isinstance(can_assign, CanAssignError):
@@ -1077,6 +1088,12 @@ def _has_relation_impl(
         return CanAssignError(f"{right} is not {relation.description} {left}")
 
     if isinstance(left, GenericValue):
+        if isinstance(right, TypedDictValue) and left.typ in {
+            dict,
+            collections.abc.Mapping,
+            collections.abc.MutableMapping,
+        }:
+            return _has_relation_typed_dict_mapping(left, right, relation_ctx)
         if (
             isinstance(right, SequenceValue)
             and left.typ is tuple
@@ -1105,7 +1122,20 @@ def _has_relation_impl(
                 comparison_left = left
                 left_tobj = left.get_type_object(ctx)
                 declared_type_params = left_tobj.get_declared_type_params()
-                if len(left.args) != len(generic_args):
+                packed_generic_args = _pack_typevartuple_generic_args(
+                    declared_type_params, generic_args
+                )
+                packed_left_args = _pack_typevartuple_generic_args(
+                    declared_type_params, left.args
+                )
+                if (
+                    packed_left_args is not None
+                    and packed_generic_args is not None
+                    and len(packed_left_args) == len(packed_generic_args)
+                ):
+                    comparison_left = GenericValue(left.typ, packed_left_args)
+                    generic_args = packed_generic_args
+                if len(comparison_left.args) != len(generic_args):
                     # TODO: GenericValue.args still arrive here in a mix of flattened
                     # and packed variadic forms, so this branch has to repair both sides
                     # before comparison. That works, but it's brittle and hard to reason
@@ -1132,11 +1162,11 @@ def _has_relation_impl(
                         declared_type_params, generic_args
                     )
                     packed_left_args = _pack_typevartuple_generic_args(
-                        declared_type_params, left.args
+                        declared_type_params, comparison_left.args
                     )
-                    if packed_generic_args is not None and len(left.args) == len(
-                        packed_generic_args
-                    ):
+                    if packed_generic_args is not None and len(
+                        comparison_left.args
+                    ) == len(packed_generic_args):
                         generic_args = packed_generic_args
                     elif (
                         packed_left_args is not None
@@ -1264,7 +1294,11 @@ def _coerce_paramspec_generic_arg_for_relation(arg: Value, *, other: Value) -> V
 
 
 def _has_relation_for_generic_arg_pair(
-    left: Value, right: Value, relation_ctx: RelationContext
+    left: Value,
+    right: Value,
+    relation_ctx: RelationContext,
+    *,
+    reverse_paramspec: bool = False,
 ) -> CanAssign:
     assert not isinstance(left, (TypeVarParam, ParamSpecParam, TypeVarTupleParam))
     assert not isinstance(right, (TypeVarParam, ParamSpecParam, TypeVarTupleParam))
@@ -1277,12 +1311,18 @@ def _has_relation_for_generic_arg_pair(
     if isinstance(left, pycroscope.input_sig.InputSigValue) and isinstance(
         right, pycroscope.input_sig.InputSigValue
     ):
+        if reverse_paramspec:
+            left, right = right, left
         return pycroscope.input_sig.input_sigs_have_relation(
             left.input_sig,
             right.input_sig,
             relation_ctx.relation,
             relation_ctx.ctx,
-            relation_ctx.inferables,
+            (
+                relation_ctx.inferables
+                if relation_ctx.should_infer_type_params()
+                else ()
+            ),
         )
     if isinstance(left, pycroscope.input_sig.InputSigValue) or isinstance(
         right, pycroscope.input_sig.InputSigValue
@@ -1426,9 +1466,13 @@ def _has_relation_for_generic_arg(
 ) -> CanAssign:
     relation = relation_ctx.relation
     if variance is Variance.COVARIANT:
-        return _has_relation_for_generic_arg_pair(left, right, relation_ctx)
+        return _has_relation_for_generic_arg_pair(
+            left, right, relation_ctx, reverse_paramspec=True
+        )
     if variance is Variance.CONTRAVARIANT:
-        return _has_relation_for_generic_arg_pair(right, left, relation_ctx)
+        return _has_relation_for_generic_arg_pair(
+            right, left, relation_ctx, reverse_paramspec=True
+        )
 
     forward = _has_relation_for_generic_arg_pair(left, right, relation_ctx)
     if isinstance(forward, CanAssignError):
@@ -1664,21 +1708,6 @@ def _maybe_specify_error_for_generic(
                     return CanAssignError(
                         f"In value of key-value pair {pair}", [can_assign]
                     )
-    elif isinstance(right, TypedDictValue) and left.typ in {
-        dict,
-        collections.abc.Mapping,
-        collections.abc.MutableMapping,
-    }:
-        if i == 0:
-            for key in right.items:
-                can_assign = relation_ctx.has_relation(expected, KnownValue(key))
-                if isinstance(can_assign, CanAssignError):
-                    return CanAssignError(f"In TypedDict key {key!r}", [can_assign])
-        elif i == 1:
-            for key, entry in right.items.items():
-                can_assign = relation_ctx.has_relation(expected, entry.typ)
-                if isinstance(can_assign, CanAssignError):
-                    return CanAssignError(f"In TypedDict key {key!r}", [can_assign])
     elif isinstance(right, SequenceValue) and left.typ in {
         list,
         set,
@@ -1697,6 +1726,37 @@ def _maybe_specify_error_for_generic(
     return CanAssignError(
         f"In {variance.display_name()} generic parameter {i} to {left}", [error]
     )
+
+
+def _has_relation_typed_dict_mapping(
+    left: GenericValue, right: TypedDictValue, relation_ctx: RelationContext
+) -> CanAssign:
+    if relation_ctx.relation is Relation.EQUIVALENT:
+        return CanAssignError(f"{right} is not equivalent to {left}")
+
+    if left.typ in {dict, collections.abc.MutableMapping}:
+        if right.extra_keys is None or right.extra_keys is NO_RETURN_VALUE:
+            return CanAssignError(
+                f"{right} does not allow mutable extra items required by {left}"
+            )
+        if right.extra_keys_readonly:
+            return CanAssignError(f"Extra items in {right} are read-only")
+        for key, entry in right.items.items():
+            if entry.required:
+                return CanAssignError(
+                    f"TypedDict key {key!r} is required and cannot be deleted"
+                )
+            if entry.readonly:
+                return CanAssignError(f"TypedDict key {key!r} is read-only")
+
+    value_types = [entry.typ for entry in right.items.values()]
+    if right.extra_keys is None:
+        value_types.append(TypedValue(object))
+    elif right.extra_keys is not NO_RETURN_VALUE:
+        value_types.append(right.extra_keys)
+    value_type = unite_values(*value_types)
+    mapping_view = GenericValue(left.typ, [TypedValue(str), value_type])
+    return _has_relation(left, mapping_view, relation_ctx)
 
 
 @dataclass(frozen=True)
@@ -2156,6 +2216,8 @@ def _unpack_fixed_tuple_generic_arg(value: Value) -> list[Value] | None:
         if all(not is_many for is_many, _ in value.binding):
             return [member for _, member in value.binding]
         return None
+    if isinstance(value, pycroscope.input_sig.InputSigValue):
+        return None
     normalized = replace_known_sequence_value(value)
     if isinstance(normalized, SequenceValue) and normalized.typ is tuple:
         members = normalized.get_member_sequence()
@@ -2280,8 +2342,7 @@ def _has_relation_typeddict(
         )
         if isinstance(can_assign, CanAssignError):
             return CanAssignError(
-                f"Type for key {key!r} is incompatible with extra keys type"
-                f" {left.extra_keys}",
+                f"Type for key {key!r} is incompatible with extra keys type {left.extra_keys}",
                 children=[can_assign],
             )
         bounds_maps.append(can_assign)
@@ -2331,8 +2392,7 @@ def _has_relation_typeddict_dict(
                 if key_type.val not in left.items:
                     if left.extra_keys is NO_RETURN_VALUE:
                         return CanAssignError(
-                            f"Key {key_type.val!r} is not allowed in closed"
-                            f" TypedDict {left}"
+                            f"Key {key_type.val!r} is not allowed in closed TypedDict {left}"
                         )
                     elif left.extra_keys is not None:
                         can_assign = relation_ctx.has_relation(
@@ -2340,7 +2400,7 @@ def _has_relation_typeddict_dict(
                         )
                         if isinstance(can_assign, CanAssignError):
                             return CanAssignError(
-                                f"Type for extra key {pair.key} is" " incompatible",
+                                f"Type for extra key {pair.key} is incompatible",
                                 children=[can_assign],
                             )
                         bounds_maps.append(can_assign)
@@ -2357,7 +2417,7 @@ def _has_relation_typeddict_dict(
                     )
                 if left.extra_keys is NO_RETURN_VALUE:
                     return CanAssignError(
-                        f"Key {pair.key} is not allowed in closed TypedDict" f" {left}"
+                        f"Key {pair.key} is not allowed in closed TypedDict {left}"
                     )
                 elif left.extra_keys is not None:
                     can_assign = relation_ctx.has_relation(left.extra_keys, pair.value)
@@ -2381,7 +2441,7 @@ def get_tv_map(
     ctx: CanAssignContext,
     inferables: tuple[TypeParam, ...] | None = None,
 ) -> TypeVarMap | CanAssignError:
-    relation_ctx = RelationContext(relation, ctx, inferables)
+    relation_ctx = RelationContext(relation, ctx, inferables, inference_mode=True)
     return get_tv_map_from_ctx(left, right, relation_ctx)
 
 
@@ -2863,6 +2923,21 @@ def _intersect_simple_types(
 def _intersect_typed(
     left: TypedValue, right: TypedValue, ctx: CanAssignContext
 ) -> TypeOrIrreducible:
+    if (
+        isinstance(left, SequenceValue)
+        and left.typ is tuple
+        and isinstance(right, SequenceValue)
+        and right.typ is tuple
+    ):
+        left_members = left.get_member_sequence()
+        right_members = right.get_member_sequence()
+        if (
+            left_members is not None
+            and right_members is not None
+            and len(left_members) != len(right_members)
+        ):
+            return NO_RETURN_VALUE
+
     if isinstance(left, TypedDictValue) and isinstance(right, TypedDictValue):
         return _intersect_typeddict(left, right, ctx)
 
@@ -2889,8 +2964,8 @@ def _intersect_typed(
     # TODO: Consider more options for reducing the intersection:
     # - Certain cases involving incompatible metaclasses can return to Never
     # - Possibly some cases with attributes of incompatible types (possibly debatable)
-    # - Cases involving SequenceValue, DictIncompleteValue, and other concrete subclasses of
-    #   TypedValue
+    # - Cases involving compatible SequenceValues, DictIncompleteValue, and other concrete
+    #   subclasses of TypedValue
     return Irreducible
 
 
@@ -2954,11 +3029,7 @@ def _solid_base(
         return tobj
     typ = tobj.typ
     if not isinstance(typ, type):
-        # TODO: this is not entirely correct in the presence of multiple inheritance.
-        # I think the right approach is to get the solid base for all direct bases, and pick
-        # the one that is a subclass of all others.
-        direct_bases = tuple(tobj.get_direct_base_type_objects())
-        return _solid_base(direct_bases[0], ctx)
+        return tobj.get_disjoint_base() or tobj
     base = typ.__base__
     assert base is not None, f"Type {typ} has no base"
     if _shape_differs(typ, base):

@@ -347,7 +347,8 @@ def pack_typevartuple_binding(values: Iterable["Value"]) -> SequenceMembers:
     return tuple(members)
 
 
-def typevartuple_value_to_members(value: "Value") -> SequenceMembers:
+def get_typevartuple_members(value: "Value") -> SequenceMembers | None:
+    """Return canonical pack members if value can represent a TypeVarTuple."""
     if isinstance(value, TypeVarTupleValue):
         return ((True, value),)
     if isinstance(value, TypeVarTupleBindingValue):
@@ -363,6 +364,14 @@ def typevartuple_value_to_members(value: "Value") -> SequenceMembers:
         and len(normalized.args) == 1
     ):
         return ((True, normalized.args[0]),)
+    return None
+
+
+def typevartuple_value_to_members(value: "Value") -> SequenceMembers:
+    """Return canonical pack members, raising for an invalid substitution."""
+    members = get_typevartuple_members(value)
+    if members is not None:
+        return members
     raise TypeError(
         f"TypeVarTuple substitutions must be tuple-like values, not {value}"
     )
@@ -495,21 +504,26 @@ class Variance(enum.Enum):
     CONTRAVARIANT = 2
     INVARIANT = 3
     INFERRED = 4
+    UNSPECIFIED = 5
 
     def display_name(self) -> str:
         return self.name.lower()
 
 
-def get_typevar_variance(typevar: TypeVarLike) -> Variance:
-    if not is_instance_of_typing_name(typevar, "TypeVar"):
-        return Variance.INVARIANT
-    is_covariant = bool(getattr(typevar, "__covariant__", False))
-    is_contravariant = bool(getattr(typevar, "__contravariant__", False))
+def get_type_param_variance(type_param: TypeVarLike) -> Variance:
+    is_covariant = bool(safe_getattr(type_param, "__covariant__", False))
+    is_contravariant = bool(safe_getattr(type_param, "__contravariant__", False))
     if is_covariant and not is_contravariant:
         return Variance.COVARIANT
     if is_contravariant and not is_covariant:
         return Variance.CONTRAVARIANT
     return Variance.INVARIANT
+
+
+# Keep "derive this from the runtime object" distinct from an explicitly supplied
+# invariant variance. This matters when dataclasses.replace() stores an inferred
+# invariant result on a parameter whose runtime object has __infer_variance__ set.
+_DEFAULT_TYPE_PARAM_VARIANCE = Variance.UNSPECIFIED
 
 
 class Value:
@@ -582,6 +596,32 @@ class Value:
     def walk_values(self) -> Iterable["Value"]:
         """Iterator that yields all sub-values contained in this value."""
         yield self
+
+    def get_child_values(self) -> Iterable["Value"]:
+        """Values to visit next in a graph walk.
+
+        Compound values expose direct children. The fallback supports existing
+        subclasses that implement only the recursive walk_values() interface.
+        """
+        for value in self.walk_values():
+            if value is not self:
+                yield value
+
+    def walk_unique_values(self) -> Iterable["Value"]:
+        """Walk a shared type graph without revisiting the same object."""
+        seen: dict[int, Value] = {}
+        stack = [iter((self,))]
+        while stack:
+            value = next(stack[-1], None)
+            if value is None:
+                stack.pop()
+                continue
+            identity = id(value)
+            if identity in seen:
+                continue
+            seen[identity] = value
+            yield value
+            stack.append(iter(value.get_child_values()))
 
     def substitute_typevars(self, typevars: TypeVarMap) -> "Value":
         """Substitute the typevars in the map to produce a new Value.
@@ -720,11 +760,17 @@ class CanAssignContext(Protocol):
     def get_attribute_from_value(self, root_value: "Value", attribute: str) -> "Value":
         return UNINITIALIZED_VALUE
 
+    def is_instance_only_attribute(self, typ: ClassKey, attribute: str) -> bool:
+        """Return whether an attribute is known to exist only on instances."""
+        return False
+
     def resolve_name(
         self,
         node: ast.Name,
+        *,
         error_node: ast.AST | None = None,
         suppress_errors: bool = False,
+        from_annotation: bool = False,
     ) -> tuple["Value", object]:
         """Resolve a name for annotation evaluation."""
         return AnyValue(AnySource.inference), node.id
@@ -1157,7 +1203,7 @@ class TypeVarParam:
     bound: Value | None = None
     default: Value | None = None
     constraints: Sequence[Value] = ()
-    variance: Variance = Variance.INVARIANT
+    variance: Variance = _DEFAULT_TYPE_PARAM_VARIANCE
     is_self: bool = False
     """Whether this TypeVar represents typing.Self."""
 
@@ -1192,8 +1238,8 @@ class TypeVarParam:
                     "default",
                     _value_from_runtime_type_param_component(runtime_default),
                 )
-        if self.variance is Variance.INVARIANT:
-            object.__setattr__(self, "variance", get_typevar_variance(self.typevar))
+        if self.variance is _DEFAULT_TYPE_PARAM_VARIANCE:
+            object.__setattr__(self, "variance", get_type_param_variance(self.typevar))
 
     def substitute_typevars(self, typevars: TypeVarMap) -> Value:
         substituted = typevars.get_typevar(self)
@@ -1234,7 +1280,13 @@ class ParamSpecParam:
     param_spec: ParamSpecLike
     owner: TypeParamOwner | None
     default: Value | None = None
-    variance: Variance = Variance.INVARIANT
+    variance: Variance = _DEFAULT_TYPE_PARAM_VARIANCE
+
+    def __post_init__(self) -> None:
+        if self.variance is _DEFAULT_TYPE_PARAM_VARIANCE:
+            object.__setattr__(
+                self, "variance", get_type_param_variance(self.param_spec)
+            )
 
     @property
     def typevar(self) -> ParamSpecLike:
@@ -1255,13 +1307,27 @@ class ParamSpecParam:
     def __str__(self) -> str:
         return _type_param_to_string("**", self.param_spec.__name__, self.owner)
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, ParamSpecParam):
+            return NotImplemented
+        return self.param_spec == other.param_spec
+
+    def __hash__(self) -> int:
+        return hash(self.param_spec)
+
 
 @dataclass(frozen=True)
 class TypeVarTupleParam:
     typevar_tuple: TypeVarTupleLike
     owner: TypeParamOwner | None
     default: Value | None = None
-    variance: Variance = Variance.INVARIANT
+    variance: Variance = _DEFAULT_TYPE_PARAM_VARIANCE
+
+    def __post_init__(self) -> None:
+        if self.variance is _DEFAULT_TYPE_PARAM_VARIANCE:
+            object.__setattr__(
+                self, "variance", get_type_param_variance(self.typevar_tuple)
+            )
 
     @property
     def typevar(self) -> TypeVarTupleLike:
@@ -1350,7 +1416,7 @@ def get_single_typevartuple_param(value: Value) -> TypeVarTupleParam | None:
 
 
 def iter_type_params_in_value(value: Value) -> Iterator[TypeParam]:
-    for subval in value.walk_values():
+    for subval in value.walk_unique_values():
         if isinstance(subval, TypeVarValue):
             yield subval.typevar_param
         else:
@@ -1421,35 +1487,88 @@ class TypeAlias:
 
 def default_value_for_type_param(type_param: "TypeParam") -> Value:
     if type_param.default is not None:
+        if isinstance(type_param, ParamSpecParam):
+            from pycroscope.input_sig import (
+                coerce_paramspec_specialization_to_input_sig,
+            )
+
+            return coerce_paramspec_specialization_to_input_sig(type_param.default)
+        if isinstance(type_param, TypeVarTupleParam):
+            return TypeVarTupleBindingValue(
+                typevartuple_value_to_members(type_param.default)
+            )
         return type_param.default
     return AnyValue(AnySource.generic_argument)
 
 
-def _split_variadic_type_arguments(
+def typevar_map_from_type_param_defaults(
+    type_params: Sequence["TypeParam"],
+) -> TypeVarMap:
+    substitutions = TypeVarMap()
+    for param in type_params:
+        default = default_value_for_type_param(param).substitute_typevars(substitutions)
+        substitutions = substitutions.with_value(param, default)
+    return substitutions
+
+
+def _type_param_has_default(type_param: "TypeParam") -> bool:
+    return type_param.default is not None
+
+
+def _argument_matches_any_type_param(type_param: "TypeParam", argument: Value) -> bool:
+    return True
+
+
+def split_variadic_type_arguments(
     type_params: Sequence["TypeParam"],
     type_arguments: Sequence[Value],
     variadic_index: int,
+    *,
+    param_has_default: Callable[["TypeParam"], bool] | None = None,
+    argument_matches_type_param: Callable[["TypeParam", Value], bool] | None = None,
 ) -> tuple[int, int] | None:
+    if param_has_default is None:
+        param_has_default = _type_param_has_default
+    if argument_matches_type_param is None:
+        argument_matches_type_param = _argument_matches_any_type_param
     suffix_params = type_params[variadic_index + 1 :]
     prefix_explicit_count = min(variadic_index, len(type_arguments))
     while prefix_explicit_count >= 0:
         if any(
-            type_param.default is None
+            not param_has_default(type_param)
             for type_param in type_params[prefix_explicit_count:variadic_index]
         ):
             prefix_explicit_count -= 1
             continue
-        suffix_explicit_count = min(
-            len(suffix_params), len(type_arguments) - prefix_explicit_count
-        )
-        omitted_suffix_count = len(suffix_params) - suffix_explicit_count
-        if any(
-            type_param.default is None
-            for type_param in suffix_params[:omitted_suffix_count]
+        if not all(
+            argument_matches_type_param(type_param, argument)
+            for type_param, argument in zip(
+                type_params[:prefix_explicit_count],
+                type_arguments[:prefix_explicit_count],
+            )
         ):
             prefix_explicit_count -= 1
             continue
-        return prefix_explicit_count, suffix_explicit_count
+        maximum_suffix_explicit_count = min(
+            len(suffix_params), len(type_arguments) - prefix_explicit_count
+        )
+        for suffix_explicit_count in range(maximum_suffix_explicit_count, -1, -1):
+            omitted_suffix_count = len(suffix_params) - suffix_explicit_count
+            if any(
+                not param_has_default(type_param)
+                for type_param in suffix_params[:omitted_suffix_count]
+            ):
+                continue
+            if suffix_explicit_count and not all(
+                argument_matches_type_param(type_param, argument)
+                for type_param, argument in zip(
+                    suffix_params[omitted_suffix_count:],
+                    type_arguments[-suffix_explicit_count:],
+                )
+            ):
+                continue
+            return prefix_explicit_count, suffix_explicit_count
+        prefix_explicit_count -= 1
     return None
 
 
@@ -1458,6 +1577,7 @@ def match_typevar_arguments(
     type_arguments: Sequence[Value],
     *,
     type_arguments_are_packed: bool = False,
+    argument_matches_type_param: Callable[["TypeParam", Value], bool] | None = None,
 ) -> Sequence[tuple["TypeParam", Value]] | None:
     if type_arguments_are_packed:
         if len(type_params) != len(type_arguments):
@@ -1507,6 +1627,11 @@ def match_typevar_arguments(
         )
         if len(type_arguments) < minimum_required:
             return None
+        if argument_matches_type_param is not None and not all(
+            argument_matches_type_param(type_param, argument)
+            for type_param, argument in zip(type_params, type_arguments)
+        ):
+            return None
         for i, type_param in enumerate(type_params):
             argument = (
                 type_arguments[i]
@@ -1524,7 +1649,12 @@ def match_typevar_arguments(
     )
     if len(type_arguments) < minimum_required:
         return None
-    split = _split_variadic_type_arguments(type_params, type_arguments, variadic_index)
+    split = split_variadic_type_arguments(
+        type_params,
+        type_arguments,
+        variadic_index,
+        argument_matches_type_param=argument_matches_type_param,
+    )
     if split is None:
         return None
     prefix_explicit_count, suffix_explicit_count = split
@@ -1541,9 +1671,13 @@ def match_typevar_arguments(
                 else _default_argument(type_param)
             )
         elif i == variadic_index:
-            argument = TypeVarTupleBindingValue(
-                pack_typevartuple_binding(type_arguments[variadic_start:variadic_end])
-            )
+            variadic_arguments = type_arguments[variadic_start:variadic_end]
+            if not variadic_arguments and type_param.default is not None:
+                argument = _default_argument(type_param)
+            else:
+                argument = TypeVarTupleBindingValue(
+                    pack_typevartuple_binding(variadic_arguments)
+                )
         else:
             suffix_index = i - variadic_index - 1
             argument = (
@@ -1610,6 +1744,9 @@ class TypeAliasValue(Value):
         yield self
         for arg in self.type_arguments:
             yield from arg.walk_values()
+
+    def get_child_values(self) -> Iterable[Value]:
+        yield from self.type_arguments
 
     def substitute_typevars(self, typevars: TypeVarMap) -> "TypeAliasValue":
         if not self.type_arguments:
@@ -2271,6 +2408,9 @@ class GenericValue(TypedValue):
         for arg in self.args:
             yield from arg.walk_values()
 
+    def get_child_values(self) -> Iterable[Value]:
+        yield from self.args
+
     def substitute_typevars(self, typevars: TypeVarMap) -> "GenericValue":
         new_args: list[Value] = []
         for arg in self.args:
@@ -2315,7 +2455,7 @@ class SequenceValue(GenericValue):
     ``["x", *some_str.split()]`` would be represented as
     ``SequenceValue(list, [(False, KnownValue("x")), (True, TypedValue(str))])``.
 
-    This is only used for ``set``, ``list``, and ``tuple``.
+    This is only used for ``set``, ``frozenset``, ``list``, and ``tuple``.
 
     """
 
@@ -2402,6 +2542,10 @@ class SequenceValue(GenericValue):
         for _, member in self.members:
             yield from member.walk_values()
 
+    def get_child_values(self) -> Iterable[Value]:
+        for _, member in self.members:
+            yield member
+
     def simplify(self) -> GenericValue:
         if self.typ is tuple:
             return SequenceValue(
@@ -2433,7 +2577,9 @@ class SequenceValue(GenericValue):
             ]
         else:
             # For simplicity, decompose a single fixed-position member.
-            for index, (_, member) in enumerate(self.members):
+            for index, (is_many, member) in enumerate(self.members):
+                if is_many:
+                    continue
                 decomposed = member.decompose()
                 if decomposed is None:
                     continue
@@ -2507,6 +2653,11 @@ class DictIncompleteValue(GenericValue):
             yield from pair.key.walk_values()
             yield from pair.value.walk_values()
 
+    def get_child_values(self) -> Iterable[Value]:
+        for pair in self.kv_pairs:
+            yield pair.key
+            yield pair.value
+
     def substitute_typevars(self, typevars: TypeVarMap) -> "DictIncompleteValue":
         return DictIncompleteValue(
             self.typ, [pair.substitute_typevars(typevars) for pair in self.kv_pairs]
@@ -2522,11 +2673,6 @@ class DictIncompleteValue(GenericValue):
         if value is NO_RETURN_VALUE:
             value = AnyValue(AnySource.unreachable)
         return GenericValue(self.typ, [key, value], weak=True)
-
-    @property
-    def items(self) -> Sequence[tuple[Value, Value]]:
-        """Sequence of pairs representing the keys and values of the dict."""
-        return [(pair.key, pair.value) for pair in self.kv_pairs]
 
     def get_value(self, key: Value, ctx: CanAssignContext) -> Value:
         """Return the :class:`Value` for a specific key."""
@@ -2689,6 +2835,10 @@ class TypedDictValue(GenericValue):
         for entry in self.items.values():
             yield from entry.typ.walk_values()
 
+    def get_child_values(self) -> Iterable[Value]:
+        for entry in self.items.values():
+            yield entry.typ
+
 
 @dataclass(unsafe_hash=True)
 class SyntheticClassObjectValue(Value):
@@ -2744,6 +2894,9 @@ class AsyncTaskIncompleteValue(GenericValue):
         yield self
         yield from self.value.walk_values()
 
+    def get_child_values(self) -> Iterable[Value]:
+        yield self.value
+
 
 @dataclass(unsafe_hash=True, init=False)
 class CallableValue(TypedValue):
@@ -2778,6 +2931,9 @@ class CallableValue(TypedValue):
     def walk_values(self) -> Iterable[Value]:
         yield self
         yield from self.signature.walk_values()
+
+    def get_child_values(self) -> Iterable[Value]:
+        yield from self.signature.get_annotation_values()
 
     def get_asynq_value(self) -> Value:
         """Return the CallableValue for the .asynq attribute of an AsynqCallable."""
@@ -2996,6 +3152,9 @@ class IntersectionValue(Value):
         for val in self.vals:
             yield from val.walk_values()
 
+    def get_child_values(self) -> Iterable[Value]:
+        yield from self.vals
+
     def get_type_value(self, ctx: CanAssignContext) -> Value:
         return pycroscope.relations.intersect_multi(
             [val.get_type_value(ctx) for val in self.vals], ctx
@@ -3131,6 +3290,9 @@ class MultiValuedValue(Value):
         yield self
         for val in self.vals:
             yield from val.walk_values()
+
+    def get_child_values(self) -> Iterable[Value]:
+        yield from self.vals
 
     def simplify(self) -> Value:
         return unite_values(*[val.simplify() for val in self.vals])
@@ -3581,8 +3743,7 @@ class TypeFormValue(Value):
 
 @dataclass(frozen=True)
 class SyntheticTypeFormValue(Value):
-    """Represents an object that can be used in annotations,
-    but for which we do not have a runtime object."""
+    """Represents an object whose type-form and runtime meanings differ."""
 
     inner_type: Value
     runtime_type: Value
@@ -3683,20 +3844,33 @@ class DeprecatedExtension(Extension):
     deprecation_message: str
 
 
+class RuntimeEnvironment(enum.Enum):
+    """Runtime values that control statically selected code paths."""
+
+    sys_platform = "sys.platform"
+    sys_version_info = "sys.version_info"
+    sys_implementation = "sys.implementation"
+    sys_implementation_name = "sys.implementation.name"
+    sys_implementation_version = "sys.implementation.version"
+
+
 @dataclass(frozen=True)
-class SysPlatformExtension(Extension):
-    """Used for sys.platform."""
+class RuntimeEnvironmentExtension(Extension):
+    """Marks a value supplied by the host Python runtime."""
+
+    environment: RuntimeEnvironment
 
 
-SYS_PLATFORM_EXTENSION = SysPlatformExtension()
-
-
-@dataclass(frozen=True)
-class SysVersionInfoExtension(Extension):
-    """Used for sys.version_info."""
-
-
-SYS_VERSION_INFO_EXTENSION = SysVersionInfoExtension()
+SYS_PLATFORM_EXTENSION = RuntimeEnvironmentExtension(RuntimeEnvironment.sys_platform)
+SYS_VERSION_INFO_EXTENSION = RuntimeEnvironmentExtension(
+    RuntimeEnvironment.sys_version_info
+)
+SYS_IMPLEMENTATION_NAME_EXTENSION = RuntimeEnvironmentExtension(
+    RuntimeEnvironment.sys_implementation_name
+)
+SYS_IMPLEMENTATION_VERSION_EXTENSION = RuntimeEnvironmentExtension(
+    RuntimeEnvironment.sys_implementation_version
+)
 
 
 @dataclass(frozen=True)
@@ -3770,12 +3944,34 @@ class DataclassFieldInfo:
             yield from self.converter_input_type.walk_values()
 
 
+class PropertyAccessKind(enum.Enum):
+    read = "getter"
+    write = "setter"
+    delete = "deleter"
+
+
 @dataclass(frozen=True, kw_only=True)
 class PropertyInfo:
     # Can be None if a property is manually constructed (property(fset=...))
     fget: "ClassSymbol | None"
     fset: "ClassSymbol | None" = None
     fdel: "ClassSymbol | None" = None
+
+    def get_accessor(self, kind: PropertyAccessKind) -> "ClassSymbol | None":
+        if kind is PropertyAccessKind.read:
+            return self.fget
+        if kind is PropertyAccessKind.write:
+            return self.fset
+        return self.fdel
+
+    def with_accessor(
+        self, kind: PropertyAccessKind, accessor: "ClassSymbol"
+    ) -> "PropertyInfo":
+        if kind is PropertyAccessKind.read:
+            return replace(self, fget=accessor)
+        if kind is PropertyAccessKind.write:
+            return replace(self, fset=accessor)
+        return replace(self, fdel=accessor)
 
     def substitute_typevars(self, typevars: TypeVarMap) -> "PropertyInfo":
         return PropertyInfo(
@@ -3862,6 +4058,11 @@ class AnnotatedValue(Value):
         yield from self.value.walk_values()
         for val in self.metadata:
             yield from val.walk_values()
+
+    def get_child_values(self) -> Iterable[Value]:
+        yield self.value
+        for extension in self.metadata:
+            yield from extension.walk_values()
 
     def get_metadata_of_type(self, typ: type[T]) -> Generator[T, None, None]:
         """Return any metadata of the given type."""
@@ -4085,25 +4286,37 @@ def gradualize(value: Value) -> GradualType:
 
 
 def replace_fallback(val: Value) -> BasicType:
-    while True:
-        fallback = val.get_fallback_value()
-        if fallback is None:
-            break
-        val = fallback
-    if not isinstance(val, BASIC_TYPE):
-        raise NotAGradualType(f"Encountered non-basic type {val!r}")
-    return val
+    return replace_fallback_except(val)
 
 
 ValueT = TypeVar("ValueT", bound=Value)
 
 
+@typing.overload
+def replace_fallback_except(val: Value) -> BasicType: ...
+
+
+@typing.overload
+def replace_fallback_except(
+    val: Value, except_types: tuple[type[ValueT], ...]
+) -> BasicType | ValueT: ...
+
+
 def replace_fallback_except(
     val: Value, except_types: tuple[type[ValueT], ...] = ()
 ) -> BasicType | ValueT:
+    seen_aliases: set[tuple[int, tuple[Value, ...]]] | None = None
     while True:
         if isinstance(val, except_types):
             return val
+        if isinstance(val, TypeAliasValue):
+            if seen_aliases is None:
+                seen_aliases = set()
+            alias_key = (id(val.alias), tuple(val.type_arguments))
+            if alias_key in seen_aliases:
+                # A cycle with no intervening concrete type is an invalid alias.
+                return AnyValue(AnySource.error)
+            seen_aliases.add(alias_key)
         fallback = val.get_fallback_value()
         if fallback is None:
             break
@@ -4754,8 +4967,7 @@ def _unpack_sequence_value(
         while len(tail) < post_starred_length:
             if len(tail) >= len(value.members) - len(head):
                 return CanAssignError(
-                    f"{value} must have at least"
-                    f" {target_length + post_starred_length} elements"
+                    f"{value} must have at least {target_length + post_starred_length} elements"
                 )
             is_many, val = value.members[-len(tail) - 1]
             if is_many:
@@ -4770,8 +4982,7 @@ def _unpack_sequence_value(
         if remaining_target_length != 0 or remaining_post_starred_length != 0:
             if not remaining_members:
                 return CanAssignError(
-                    f"{value} must have at least"
-                    f" {target_length + post_starred_length} elements"
+                    f"{value} must have at least {target_length + post_starred_length} elements"
                 )
             else:
                 fallback_value = unite_values(*[val for _, val in remaining_members])

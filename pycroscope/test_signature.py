@@ -433,8 +433,7 @@ class TestCanAssign:
             {"a": TypedDictEntry(TypedValue(int)), "b": TypedDictEntry(TypedValue(int))}
         )
         # This is still OK because TypedDicts are allowed to have extra keys.
-        # TODO change to can
-        self.cannot(
+        self.can(
             three_ints_sig,
             Signature.make([P("a", annotation=smaller_td, kind=K.VAR_KEYWORD)]),
         )
@@ -1026,11 +1025,11 @@ class TestCalls(TestNameCheckVisitorBase):
         def takes_ab(a: int, b: str = "") -> None:
             pass
 
-        class TD1(TypedDict):
+        class TD1(TypedDict, closed=True):
             a: int
             b: NotRequired[str]
 
-        class TD2(TypedDict):
+        class TD2(TypedDict, closed=True):
             a: NotRequired[int]
             b: str
 
@@ -1118,11 +1117,11 @@ class TestCalls(TestNameCheckVisitorBase):
     def test_kw_only(self):
         from typing_extensions import NotRequired, TypedDict
 
-        class TD(TypedDict):
+        class TD(TypedDict, closed=True):
             a: int
             b: NotRequired[str]
 
-        class BadTD(TypedDict):
+        class BadTD(TypedDict, closed=True):
             a: NotRequired[int]
             b: NotRequired[str]
 
@@ -2013,6 +2012,234 @@ class TestUnpack(TestNameCheckVisitorBase):
             capybara(a="x", b="x")  # E: incompatible_argument
             capybara(a=1, b="x", c=3)  # E: incompatible_call
 
+    @assert_passes(run_in_both_module_modes=True)
+    def test_kwargs_forwarding_respects_closed_and_extra_items(self):
+        from typing_extensions import Never, ReadOnly, TypedDict, Unpack
+
+        class Open(TypedDict):
+            name: str
+
+        class ExplicitOpen(TypedDict, closed=False):
+            name: str
+
+        class Closed(TypedDict, closed=True):
+            name: str
+
+        class NeverExtra(TypedDict, extra_items=Never):
+            name: str
+
+        class ExtraInt(TypedDict, extra_items=int):
+            name: str
+
+        class ReadOnlyExtraInt(TypedDict, extra_items=ReadOnly[int]):
+            name: str
+
+        def exact(name: str) -> None: ...
+
+        def object_tail(name: str, **kwargs: object) -> None: ...
+
+        def int_tail(name: str, **kwargs: int) -> None: ...
+
+        def str_tail(name: str, **kwargs: str) -> None: ...
+
+        def optional_str(name: str, *, label: str = "", **kwargs: int) -> None: ...
+
+        def optional_int(name: str, *, label: int = 0, **kwargs: int) -> None: ...
+
+        def forward_open(**kwargs: Unpack[Open]) -> None:
+            exact(**kwargs)  # E: incompatible_call
+            object_tail(**kwargs)
+            int_tail(**kwargs)  # E: incompatible_argument
+            optional_str(**kwargs)  # E: incompatible_argument
+
+        def forward_explicit_open(**kwargs: Unpack[ExplicitOpen]) -> None:
+            exact(**kwargs)  # E: incompatible_call
+            int_tail(**kwargs)  # E: incompatible_argument
+
+        def forward_closed(**kwargs: Unpack[Closed]) -> None:
+            exact(**kwargs)
+            int_tail(**kwargs)
+
+        def forward_never(**kwargs: Unpack[NeverExtra]) -> None:
+            exact(**kwargs)
+            int_tail(**kwargs)
+
+        def forward_extra(**kwargs: Unpack[ExtraInt]) -> None:
+            exact(**kwargs)  # E: incompatible_call
+            object_tail(**kwargs)
+            str_tail(**kwargs)  # E: incompatible_argument
+            int_tail(**kwargs)
+            optional_str(**kwargs)  # E: incompatible_argument
+            optional_int(**kwargs)
+
+        def forward_readonly_extra(**kwargs: Unpack[ReadOnlyExtraInt]) -> None:
+            exact(**kwargs)  # E: incompatible_call
+            object_tail(**kwargs)
+            str_tail(**kwargs)  # E: incompatible_argument
+            int_tail(**kwargs)
+            optional_str(**kwargs)  # E: incompatible_argument
+            optional_int(**kwargs)
+
+        def direct(
+            opened: Open,
+            explicit_open: ExplicitOpen,
+            closed: Closed,
+            never: NeverExtra,
+            extra: ExtraInt,
+            readonly_extra: ReadOnlyExtraInt,
+        ) -> None:
+            exact(**opened)  # E: incompatible_call
+            int_tail(**opened)  # E: incompatible_argument
+            exact(**explicit_open)  # E: incompatible_call
+            int_tail(**explicit_open)  # E: incompatible_argument
+            exact(**closed)
+            exact(**never)
+            exact(**extra)  # E: incompatible_call
+            object_tail(**extra)
+            str_tail(**extra)  # E: incompatible_argument
+            int_tail(**extra)
+            optional_str(**extra)  # E: incompatible_argument
+            exact(**readonly_extra)  # E: incompatible_call
+            str_tail(**readonly_extra)  # E: incompatible_argument
+
+        def union_calls(
+            open_or_closed: Open | Closed,
+            extra_or_closed: ExtraInt | Closed,
+            open_or_extra: Open | ExtraInt,
+        ) -> None:
+            exact(**open_or_closed)  # E: incompatible_call
+            int_tail(**open_or_closed)  # E: incompatible_argument
+            exact(**extra_or_closed)  # E: incompatible_call
+            object_tail(**extra_or_closed)
+            int_tail(**extra_or_closed)
+            exact(**open_or_extra)  # E: incompatible_call
+            object_tail(**open_or_extra)
+            int_tail(**open_or_extra)  # E: incompatible_argument
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_unpacking_into_open_typed_dict_kwargs(self):
+        from typing import overload
+
+        from typing_extensions import NotRequired, TypedDict, Unpack, assert_type
+
+        class Open(TypedDict):
+            name: str
+
+        class Child(Open):
+            rating: NotRequired[int]
+
+        class Closed(TypedDict, closed=True):
+            name: str
+
+        class ExtraStr(TypedDict, extra_items=str):
+            rating: NotRequired[int]
+
+        def open_target(**kwargs: Unpack[Open]) -> None: ...
+
+        def child_target(**kwargs: Unpack[Child]) -> None: ...
+
+        def closed_target(**kwargs: Unpack[Closed]) -> None: ...
+
+        def rating_target(*, rating: int = 0, **kwargs: str) -> None: ...
+
+        def rating_required(*, rating: str, **kwargs: str) -> None: ...
+
+        @overload
+        def overloaded(tag: int, /, **kwargs: Unpack[Open]) -> int: ...
+        @overload
+        def overloaded(tag: str, /, **kwargs: Unpack[Closed]) -> str: ...
+        def overloaded(tag: int | str, /, **kwargs: object) -> int | str:
+            return tag
+
+        def forward(opened: Open, child: Child, extra: ExtraStr) -> None:
+            open_target(**opened)
+            open_target(**child)
+            open_target(**{"name": "movie", "rating": 5})
+            open_target(name="movie", rating=5)  # E: incompatible_call
+            child_target(**opened)  # E: incompatible_argument
+            closed_target(**opened)  # E: incompatible_call
+            rating_target(**extra)
+            rating_required(**extra)  # E: incompatible_call
+            assert_type(overloaded(1, **child), int)
+            overloaded("", **opened)  # E: incompatible_call
+
+        def union_forward(typed: Open | Child) -> None:
+            open_target(**typed)
+            child_target(**typed)  # E: incompatible_argument
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_callable_assignment_respects_closed_and_extra_items(self):
+        from typing import Protocol
+
+        from typing_extensions import Never, ReadOnly, TypedDict, Unpack
+
+        class Open(TypedDict):
+            name: str
+
+        class ExplicitOpen(TypedDict, closed=False):
+            name: str
+
+        class Closed(TypedDict, closed=True):
+            name: str
+
+        class NeverExtra(TypedDict, extra_items=Never):
+            name: str
+
+        class ExtraInt(TypedDict, extra_items=int):
+            name: str
+
+        class ReadOnlyExtraInt(TypedDict, extra_items=ReadOnly[int]):
+            name: str
+
+        class AcceptsOpen(Protocol):
+            def __call__(self, **kwargs: Unpack[Open]) -> None: ...
+
+        class AcceptsExplicitOpen(Protocol):
+            def __call__(self, **kwargs: Unpack[ExplicitOpen]) -> None: ...
+
+        class AcceptsClosed(Protocol):
+            def __call__(self, **kwargs: Unpack[Closed]) -> None: ...
+
+        class AcceptsNever(Protocol):
+            def __call__(self, **kwargs: Unpack[NeverExtra]) -> None: ...
+
+        class AcceptsExtraInt(Protocol):
+            def __call__(self, **kwargs: Unpack[ExtraInt]) -> None: ...
+
+        class AcceptsReadOnlyExtraInt(Protocol):
+            def __call__(self, **kwargs: Unpack[ReadOnlyExtraInt]) -> None: ...
+
+        def exact(name: str) -> None: ...
+
+        def object_tail(name: str, **kwargs: object) -> None: ...
+
+        def int_tail(name: str, **kwargs: int) -> None: ...
+
+        def str_tail(name: str, **kwargs: str) -> None: ...
+
+        def optional_str(name: str, *, label: str = "", **kwargs: int) -> None: ...
+
+        def optional_int(name: str, *, label: int = 0, **kwargs: int) -> None: ...
+
+        open_exact: AcceptsOpen = exact  # E: incompatible_assignment
+        open_object: AcceptsOpen = object_tail
+        open_int: AcceptsOpen = int_tail  # E: incompatible_assignment
+        explicit_open_exact: AcceptsExplicitOpen = exact  # E: incompatible_assignment
+        explicit_open_object: AcceptsExplicitOpen = object_tail
+        explicit_open_int: AcceptsExplicitOpen = int_tail  # E: incompatible_assignment
+        closed_exact: AcceptsClosed = exact
+        never_exact: AcceptsNever = exact
+        extra_exact: AcceptsExtraInt = exact  # E: incompatible_assignment
+        extra_object: AcceptsExtraInt = object_tail
+        extra_int: AcceptsExtraInt = int_tail
+        extra_str: AcceptsExtraInt = str_tail  # E: incompatible_assignment
+        extra_optional_str: AcceptsExtraInt = optional_str  # E: incompatible_assignment
+        extra_optional_int: AcceptsExtraInt = optional_int
+        readonly_exact: AcceptsReadOnlyExtraInt = exact  # E: incompatible_assignment
+        readonly_object: AcceptsReadOnlyExtraInt = object_tail
+        readonly_int: AcceptsReadOnlyExtraInt = int_tail
+        readonly_str: AcceptsReadOnlyExtraInt = str_tail  # E: incompatible_assignment
+
     @assert_passes()
     def test_invalid(self):
         from typing_extensions import Unpack
@@ -2051,6 +2278,35 @@ class TestUnpack(TestNameCheckVisitorBase):
             ...
 
         print(ok, bad)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_kwargs_unpack_binds_shared_positional_only_name(self):
+        from typing import Protocol
+
+        from typing_extensions import TypedDict, Unpack
+
+        Keywords = TypedDict("Keywords", {"x": str, "@0": int}, closed=True)
+
+        def f(x: int, /, **kwargs: Unpack[Keywords]) -> None:
+            pass
+
+        def calls(kw: Keywords) -> None:
+            f(1, x="keyword", **{"@0": 3})
+            f(1, **kw)
+            f(1, x=3, **{"@0": 3})  # E: incompatible_argument
+            f(**kw)  # E: incompatible_call
+            f("wrong", **kw)  # E: incompatible_argument
+
+        class Good(Protocol):
+            def __call__(self, value: int, /, **kwargs: Unpack[Keywords]) -> None: ...
+
+        class Bad(Protocol):
+            def __call__(self, **kwargs: Unpack[Keywords]) -> None: ...
+
+        def assign() -> None:
+            good: Good = f
+            bad: Bad = f  # E: incompatible_assignment
+            print(good, bad)
 
     @assert_passes()
     def test_paramspec_forwarding_preserves_args_and_kwargs_pair(self):

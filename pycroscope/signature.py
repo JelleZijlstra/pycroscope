@@ -14,7 +14,7 @@ import itertools
 import warnings
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
-from types import FunctionType, MethodType
+from types import FunctionType, MethodDescriptorType, MethodType, WrapperDescriptorType
 from typing import Any, ClassVar, NamedTuple, TypeVar, get_args, get_origin
 
 from typing_extensions import Self, Sentinel, assert_never
@@ -28,6 +28,7 @@ from .input_sig import (
     AnySig,
     FullSignature,
     InputSigValue,
+    TypedDictExtraItems,
     assert_input_sig,
     coerce_paramspec_specialization_to_input_sig,
     input_sigs_have_relation,
@@ -737,6 +738,19 @@ def _has_decomposable_argument(args: Sequence[Argument]) -> bool:
     return False
 
 
+def _typed_dict_as_mapping_receiver(value: TypedDictValue) -> DictIncompleteValue:
+    kv_pairs = [
+        KVPair(KnownValue(key), entry.typ, is_required=entry.required)
+        for key, entry in value.items.items()
+        if not (not entry.required and entry.typ is NO_RETURN_VALUE)
+    ]
+    if value.extra_keys is not None and value.extra_keys is not NO_RETURN_VALUE:
+        kv_pairs.append(
+            KVPair(TypedValue(str), value.extra_keys, is_many=True, is_required=False)
+        )
+    return DictIncompleteValue(dict, kv_pairs)
+
+
 @dataclass(frozen=True)
 class Signature:
     """Represents the signature of a Python callable.
@@ -984,7 +998,8 @@ class Signature:
                 value_to_check = composite.value
                 first_parameter = next(iter(self.parameters.values()), None)
                 is_receiver_parameter = (
-                    first_parameter is param
+                    first_parameter is not None
+                    and first_parameter.name == param.name
                     and param.kind
                     in (
                         ParameterKind.POSITIONAL_ONLY,
@@ -997,30 +1012,16 @@ class Signature:
                     and isinstance(param_typ, GenericValue)
                     and param_typ.typ
                     in {dict, collections.abc.Mapping, collections.abc.MutableMapping}
-                    and isinstance(composite.value, TypedDictValue)
+                    and isinstance(
+                        receiver_value := replace_fallback(composite.value),
+                        TypedDictValue,
+                    )
                 ):
                     # TypedDict instances support dict methods at runtime; when checking a
                     # bound receiver argument, keep that behavior instead of applying
                     # TypedDict-vs-dict assignment restrictions intended for user-facing
                     # assignment/compatibility checks.
-                    kv_pairs = [
-                        KVPair(KnownValue(key), entry.typ, is_required=entry.required)
-                        for key, entry in composite.value.items.items()
-                        if not (not entry.required and entry.typ is NO_RETURN_VALUE)
-                    ]
-                    if (
-                        composite.value.extra_keys is not None
-                        and composite.value.extra_keys is not NO_RETURN_VALUE
-                    ):
-                        kv_pairs.append(
-                            KVPair(
-                                TypedValue(str),
-                                composite.value.extra_keys,
-                                is_many=True,
-                                is_required=False,
-                            )
-                        )
-                    value_to_check = DictIncompleteValue(dict, kv_pairs)
+                    value_to_check = _typed_dict_as_mapping_receiver(receiver_value)
                 tv_tuple_map = _try_match_typevartuple_var_positional(
                     param, param_typ, value_to_check, ctx.can_assign_ctx
                 )
@@ -1178,7 +1179,9 @@ class Signature:
         return None
 
     def _is_method_like_typeguard_callable(self) -> bool:
-        if isinstance(self.callable, MethodType):
+        if isinstance(
+            self.callable, (MethodType, MethodDescriptorType, WrapperDescriptorType)
+        ):
             return True
         if not isinstance(self.callable, FunctionType):
             return False
@@ -1204,12 +1207,13 @@ class Signature:
         bound_args: BoundArgs = {}
         star_args_consumed = False
         star_kwargs_consumed = False
+        accepts_extra_keywords = False
         param_spec_consumed = False
         has_paramspec_parameter = (
             self.get_param_of_kind(ParameterKind.PARAM_SPEC) is not None
         )
 
-        for param in self.parameters.values():
+        for parameter_index, param in enumerate(self.parameters.values()):
             if param.kind is ParameterKind.POSITIONAL_ONLY:
                 if positional_index < len(actual_args.positionals):
                     definitely_provided, composite = actual_args.positionals[
@@ -1243,7 +1247,7 @@ class Signature:
                     if param.is_unnamed():
                         message = (
                             "Missing required positional argument at position"
-                            f" {int(param.name[1:])}"
+                            f" {parameter_index}"
                         )
                     else:
                         message = f"Missing required positional argument '{param.name}'"
@@ -1288,11 +1292,10 @@ class Signature:
                     else:
                         position = UNKNOWN
                     # It may also come from **kwargs
-                    if actual_args.star_kwargs is not None:
-                        value = unite_values(
-                            actual_args.star_args, actual_args.star_kwargs
-                        )
-                        star_kwargs_consumed = True
+                    star_kwargs = actual_args.get_star_kwargs(param.name)
+                    if star_kwargs is not None:
+                        value = unite_values(actual_args.star_args, star_kwargs)
+                        star_kwargs_consumed |= actual_args.star_kwargs is not None
                         position = UNKNOWN  # could be either args or kwargs
                     else:
                         value = actual_args.star_args
@@ -1317,17 +1320,23 @@ class Signature:
                             ctx,
                         )
                         return None
+                    if not definitely_provided and actual_args.typed_dict_extra_items:
+                        star_kwargs = actual_args.get_star_kwargs(param.name)
+                        if star_kwargs is not None:
+                            composite = Composite(
+                                unite_values(composite.value, star_kwargs),
+                                node=composite.node,
+                            )
                     bound_args[param.name] = param.name, composite
                     keywords_consumed.add(param.name)
-                elif actual_args.star_kwargs is not None:
-                    if param.default is None:
-                        position = KWARGS
-                    else:
-                        position = UNKNOWN
-                    bound_args[param.name] = position, Composite(
-                        actual_args.star_kwargs
+                elif (
+                    star_kwargs := actual_args.get_star_kwargs(
+                        param.name, allow_typed_dict_only=param.default is not None
                     )
-                    star_kwargs_consumed = True
+                ) is not None:
+                    position = KWARGS if param.default is None else UNKNOWN
+                    bound_args[param.name] = position, Composite(star_kwargs)
+                    star_kwargs_consumed |= actual_args.star_kwargs is not None
                 elif param.default is not None:
                     bound_args[param.name] = DEFAULT, Composite(param.default)
                 elif actual_args.ellipsis:
@@ -1358,17 +1367,23 @@ class Signature:
                             ctx,
                         )
                         return None
+                    if not definitely_provided and actual_args.typed_dict_extra_items:
+                        star_kwargs = actual_args.get_star_kwargs(param.name)
+                        if star_kwargs is not None:
+                            composite = Composite(
+                                unite_values(composite.value, star_kwargs),
+                                node=composite.node,
+                            )
                     bound_args[param.name] = param.name, composite
                     keywords_consumed.add(param.name)
-                elif actual_args.star_kwargs is not None:
-                    if param.default is None:
-                        position = KWARGS
-                    else:
-                        position = UNKNOWN
-                    bound_args[param.name] = position, Composite(
-                        actual_args.star_kwargs
+                elif (
+                    star_kwargs := actual_args.get_star_kwargs(
+                        param.name, allow_typed_dict_only=param.default is not None
                     )
-                    star_kwargs_consumed = True
+                ) is not None:
+                    position = KWARGS if param.default is None else UNKNOWN
+                    bound_args[param.name] = position, Composite(star_kwargs)
+                    star_kwargs_consumed |= actual_args.star_kwargs is not None
                     keywords_consumed.add(param.name)
                 elif param.default is not None:
                     bound_args[param.name] = DEFAULT, Composite(param.default)
@@ -1409,6 +1424,7 @@ class Signature:
                         position = DEFAULT
                 bound_args[param.name] = position, Composite(star_args_value)
             elif param.kind is ParameterKind.VAR_KEYWORD:
+                accepts_extra_keywords = True
                 star_kwargs_consumed = True
                 kv_pairs = []
                 for key, (
@@ -1429,13 +1445,16 @@ class Signature:
                     star_kwargs_value = GenericValue(
                         dict, [TypedValue(str), AnyValue(AnySource.ellipsis_callable)]
                     )
-                elif actual_args.star_kwargs is not None:
-                    value_value = unite_values(
-                        *(pair.value for pair in kv_pairs), actual_args.star_kwargs
+                elif (star_kwargs := actual_args.get_star_kwargs()) is not None:
+                    kv_pairs.append(
+                        KVPair(
+                            TypedValue(str),
+                            star_kwargs,
+                            is_many=True,
+                            is_required=actual_args.kwargs_required,
+                        )
                     )
-                    star_kwargs_value = GenericValue(
-                        dict, [TypedValue(str), value_value]
-                    )
+                    star_kwargs_value = DictIncompleteValue(dict, kv_pairs)
                 else:
                     if not kv_pairs:
                         star_kwargs_value = DictIncompleteValue(dict, [])
@@ -1444,6 +1463,7 @@ class Signature:
                         star_kwargs_value = DictIncompleteValue(dict, kv_pairs)
                 bound_args[param.name] = position, Composite(star_kwargs_value)
             elif param.kind is ParameterKind.ELLIPSIS:
+                accepts_extra_keywords = True
                 # just take it all
                 star_args_consumed = True
                 star_kwargs_consumed = True
@@ -1451,6 +1471,7 @@ class Signature:
                 val = AnyValue(AnySource.ellipsis_callable)
                 bound_args[param.name] = UNKNOWN, Composite(val)
             elif param.kind is ParameterKind.PARAM_SPEC:
+                accepts_extra_keywords = True
                 if actual_args.param_spec is not None:
                     bound_args[param.name] = KWARGS, Composite(
                         InputSigValue(actual_args.param_spec)
@@ -1488,6 +1509,9 @@ class Signature:
                             else None
                         ),
                         kwargs_required=actual_args.kwargs_required,
+                        typed_dict_extra_items=actual_args.typed_dict_extra_items,
+                        explicit_keywords=actual_args.explicit_keywords
+                        - keywords_consumed,
                     )
                     star_args_consumed = True
                     star_kwargs_consumed = True
@@ -1524,6 +1548,13 @@ class Signature:
             and actual_args.kwargs_required
         ):
             self.show_call_error("**kwargs provided but not used", ctx)
+            return None
+        if not accepts_extra_keywords and actual_args.typed_dict_extra_items:
+            self.show_call_error(
+                "Cannot unpack a TypedDict with extra items into a callable "
+                "that does not accept arbitrary keyword arguments",
+                ctx,
+            )
             return None
         if not param_spec_consumed and actual_args.param_spec is not None:
             self.show_call_error("ParamSpec provided but not used", ctx)
@@ -1618,6 +1649,22 @@ class Signature:
     ) -> CallReturn:
         expanded = self._expand_typed_dict_kwargs()
         if expanded is not self:
+            kwargs_param = self.get_param_of_kind(ParameterKind.VAR_KEYWORD)
+            assert kwargs_param is not None
+            annotation = kwargs_param.get_annotation()
+            # Keep the typo diagnostic for keywords written explicitly at
+            # the call site, not for keywords supplied through unpacking.
+            if isinstance(annotation, TypedDictValue) and annotation.extra_keys is None:
+                for name in sorted(preprocessed.explicit_keywords):
+                    param = expanded.parameters.get(name)
+                    if param is None or param.kind not in (
+                        ParameterKind.POSITIONAL_OR_KEYWORD,
+                        ParameterKind.KEYWORD_ONLY,
+                    ):
+                        self.show_call_error(
+                            f"Got an unexpected keyword argument {name!r}", ctx
+                        )
+                        return self.get_default_return()
             return expanded.check_call_preprocessed(
                 preprocessed, ctx, is_overload=is_overload, original_args=original_args
             )
@@ -1914,7 +1961,11 @@ class Signature:
     def _maybe_perform_call(
         self, actual_args: ActualArguments, ctx: CheckCallContext
     ) -> Value | None:
-        if self.callable is None or not callable(self.callable):
+        if (
+            self.callable is None
+            or not callable(self.callable)
+            or actual_args.typed_dict_extra_items
+        ):
             return None
         args = []
         kwargs = {}
@@ -1992,6 +2043,21 @@ class Signature:
                 annotation, TypedDictValue
             ):
                 expanded = True
+                # A positional-only parameter and a keyword may share a name, but
+                # the expanded Signature needs a distinct key for each parameter.
+                if self.parameters.keys() & annotation.items.keys():
+                    used_names = self.parameters.keys() | annotation.items.keys()
+                    unnamed_index = 0
+                    for index, existing in enumerate(params):
+                        if (
+                            existing.kind is ParameterKind.POSITIONAL_ONLY
+                            and existing.name in annotation.items
+                        ):
+                            while f"@{unnamed_index}" in used_names:
+                                unnamed_index += 1
+                            name = f"@{unnamed_index}"
+                            used_names.add(name)
+                            params[index] = replace(existing, name=name)
                 for name, entry in annotation.items.items():
                     params.append(
                         SigParameter(
@@ -2003,13 +2069,28 @@ class Signature:
                             annotation=entry.typ,
                         )
                     )
-                if annotation.extra_keys is not None:
+                if (
+                    annotation.extra_keys is not None
+                    and annotation.extra_keys is not NO_RETURN_VALUE
+                ):
+                    extra_keys = annotation.extra_keys
+                elif annotation.extra_keys is None:
+                    extra_keys = TypedValue(object)
+                else:
+                    extra_keys = None
+                if extra_keys is not None:
+                    extra_param_name = param.name
+                    used_param_names = {existing.name for existing in params}
+                    unnamed_index = len(params)
+                    while extra_param_name in used_param_names:
+                        extra_param_name = f"@{unnamed_index}"
+                        unnamed_index += 1
                     params.append(
                         SigParameter(
-                            param.name,
+                            extra_param_name,
                             ParameterKind.VAR_KEYWORD,
                             annotation=GenericValue(
-                                dict, [TypedValue(str), annotation.extra_keys]
+                                dict, [TypedValue(str), extra_keys]
                             ),
                         )
                     )
@@ -2051,8 +2132,10 @@ class Signature:
                                 replacement_value
                             )
                         )
-                        replacement = assert_input_sig(replacement_value)
-                        new_val = replacement.substitute_typevars(typevars)
+                        # Substitute once, just as for ordinary type variables.
+                        # The replacement may contain the same ParamSpec, so
+                        # applying the map again can recurse indefinitely.
+                        new_val = assert_input_sig(replacement_value)
                         if isinstance(new_val, ParamSpecParam):
                             new_param = SigParameter(
                                 param.name,
@@ -2091,50 +2174,6 @@ class Signature:
                                             break
                                 existing_names.add(replacement_name)
                                 params.append((replacement_name, replacement_param))
-                        elif isinstance(new_val, Value):
-                            rebound = assert_input_sig(new_val)
-                            if isinstance(rebound, ParamSpecParam):
-                                new_param = SigParameter(
-                                    param.name,
-                                    param.kind,
-                                    annotation=InputSigValue(rebound),
-                                )
-                                params.append((name, new_param))
-                            elif isinstance(rebound, AnySig):
-                                if not params:
-                                    params.append((ELLIPSIS_PARAM.name, ELLIPSIS_PARAM))
-                                else:
-                                    params.extend(
-                                        _paramspec_anysig_tail_parameters(len(params))
-                                    )
-                            elif isinstance(rebound, ActualArguments):
-                                new_param = SigParameter(
-                                    param.name,
-                                    ParameterKind.PARAM_SPEC,
-                                    annotation=InputSigValue(rebound),
-                                )
-                                params.append((param.name, new_param))
-                            else:
-                                existing_names = {
-                                    param_name for param_name, _ in params
-                                }
-                                next_unnamed_index = len(existing_names)
-                                for (
-                                    replacement_param
-                                ) in rebound.sig.parameters.values():
-                                    replacement_name = replacement_param.name
-                                    if replacement_name in existing_names:
-                                        while True:
-                                            candidate = f"@{next_unnamed_index}"
-                                            next_unnamed_index += 1
-                                            if candidate not in existing_names:
-                                                replacement_name = candidate
-                                                replacement_param = replace(
-                                                    replacement_param, name=candidate
-                                                )
-                                                break
-                                    existing_names.add(replacement_name)
-                                    params.append((replacement_name, replacement_param))
                         else:
                             assert_never(new_val)
                     else:
@@ -2220,10 +2259,16 @@ class Signature:
             use_default_inferable_typevars=False,
         )
 
-    def walk_values(self) -> Iterable[Value]:
-        yield from self.return_value.walk_values()
+    def get_annotation_values(self) -> Iterable[Value]:
+        """Yield return and parameter annotations without walking their subvalues."""
+        yield self.return_value
         for param in self.parameters.values():
-            yield from param.annotation.walk_values()
+            yield param.annotation
+
+    def walk_values(self) -> Iterable[Value]:
+        """Yield return and parameter annotations and recursively walk their subvalues."""
+        for value in self.get_annotation_values():
+            yield from value.walk_values()
 
     def get_asynq_value(self) -> "Signature":
         """Return the :class:`Signature` for the `.asynq` attribute of an
@@ -2500,6 +2545,8 @@ def preprocess_args(
     # Step 1: Split up args and kwargs if possible.
     processed_args: list[Argument] = []
     kwargs_requireds = []
+    typed_dict_extra_items: list[TypedDictExtraItems] = []
+    explicit_keywords: set[str] = set()
     param_spec = None
     param_spec_star_arg = None
     seen_param_spec_kwargs = False
@@ -2567,20 +2614,28 @@ def preprocess_args(
                 continue
             items = {}
             extra_values = []
+            typed_dict_alternatives: list[dict[str, tuple[bool, Value]]] = []
+            all_typed_dicts = True
             if arg.value is NO_RETURN_VALUE:
                 new_value = GenericValue(dict, [TypedValue(str), NO_RETURN_VALUE])
                 processed_args.append((Composite(new_value), KWARGS))
                 continue
 
-            # We union all the kwargs that may be provided by any union member, so that
-            # we give an error if
+            # Include every keyword that any union member can provide.
             for subval in flatten_values(arg.value, unwrap_annotated=True):
                 result = _preprocess_kwargs_no_mvv(subval, ctx)
                 if result is None:
                     return None
-                new_items, new_value = result
+                new_items, new_value, typed_dict_extra = result
                 if new_value is not None:
                     extra_values.append(new_value)
+                if typed_dict_extra is not None:
+                    typed_dict_extra_items.append(typed_dict_extra)
+                if isinstance(subval, TypedDictValue):
+                    typed_dict_alternatives.append(new_items)
+                else:
+                    # Keep the existing approximation for general mappings.
+                    all_typed_dicts = False
                 for key, (required, value) in new_items.items():
                     if key in items:
                         old_required, old_value = items[key]
@@ -2592,7 +2647,10 @@ def preprocess_args(
                     else:
                         items[key] = required, value
             for key, (required, value) in items.items():
-                if required:
+                if required and (
+                    not all_typed_dicts
+                    or all(key in keys for keys in typed_dict_alternatives)
+                ):
                     processed_args.append((Composite(value), key))
                 else:
                     processed_args.append((Composite(value), PossibleArg(key)))
@@ -2605,6 +2663,8 @@ def preprocess_args(
                 new_composite = Composite(new_value)
                 processed_args.append((new_composite, KWARGS))
         else:
+            if isinstance(label, str):
+                explicit_keywords.add(label)
             processed_args.append((arg, label))
     if param_spec_star_arg is not None and not seen_param_spec_kwargs:
         ctx.on_error(
@@ -2685,32 +2745,47 @@ def preprocess_args(
         kwargs_required=any(kwargs_requireds),
         ellipsis=is_ellipsis,
         param_spec=param_spec,
+        typed_dict_extra_items=tuple(typed_dict_extra_items),
+        explicit_keywords=frozenset(explicit_keywords),
     )
 
 
 def _preprocess_kwargs_no_mvv(
     value: Value, ctx: CheckCallContext
-) -> tuple[dict[str, tuple[bool, Value]], Value | None] | None:
+) -> (
+    tuple[dict[str, tuple[bool, Value]], Value | None, TypedDictExtraItems | None]
+    | None
+):
     """Preprocess a Value passed as **kwargs.
 
     Two possible return types:
 
     - None if there was a blocking error (the passed in type is not a mapping).
-    - A pair of two values:
+    - A tuple of three values:
         - An {argument: (required, Value)} dict if we know the precise arguments (e.g.,
             for a TypedDict).
         - A single Value if the argument is a mapping, but we don't know all the precise keys.
             This is None if all the keys are known. The Value represents the values in the
             mapping (all the keys must be strings).
+        - The extra items of a TypedDict, if any. These may supply a value
+            for an undeclared key, but never for a key the TypedDict declares.
 
     """
     value = replace_known_sequence_value(value)
     if isinstance(value, TypedDictValue):
-        return {
-            key: (entry.required, entry.typ) for key, entry in value.items.items()
-        }, None
+        items = {key: (entry.required, entry.typ) for key, entry in value.items.items()}
+        if value.extra_keys is NO_RETURN_VALUE:
+            return items, None, None
+        extra_value = (
+            TypedValue(object) if value.extra_keys is None else value.extra_keys
+        )
+        return items, None, TypedDictExtraItems(extra_value, frozenset(items))
     elif isinstance(value, DictIncompleteValue):
-        return _preprocess_kwargs_kv_pairs(value.kv_pairs, ctx)
+        result = _preprocess_kwargs_kv_pairs(value.kv_pairs, ctx)
+        if result is None:
+            return None
+        items, extra_value = result
+        return items, extra_value, None
     else:
         mapping_tv_map = relations.get_tv_map(
             MappingValue,
@@ -2728,9 +2803,13 @@ def _preprocess_kwargs_no_mvv(
         value_type = mapping_tv_map.get_typevar(
             VParam, AnyValue(AnySource.generic_argument)
         )
-        return _preprocess_kwargs_kv_pairs(
+        result = _preprocess_kwargs_kv_pairs(
             [KVPair(key_type, value_type, is_many=True)], ctx
         )
+        if result is None:
+            return None
+        items, extra_value = result
+        return items, extra_value, None
 
 
 def _preprocess_kwargs_kv_pairs(
@@ -3052,7 +3131,7 @@ class OverloadedSignature:
             ]
             if variadic:
                 filtered = variadic
-        if actual_args.star_kwargs is not None:
+        if actual_args.get_star_kwargs() is not None:
             variadic = [
                 sig
                 for sig in filtered
@@ -3132,9 +3211,15 @@ class OverloadedSignature:
         sigs = ", ".join(map(str, self.signatures))
         return f"overloaded ({sigs})"
 
-    def walk_values(self) -> Iterable[Value]:
+    def get_annotation_values(self) -> Iterable[Value]:
+        """Yield each overload's annotations without walking their subvalues."""
         for sig in self.signatures:
-            yield from sig.walk_values()
+            yield from sig.get_annotation_values()
+
+    def walk_values(self) -> Iterable[Value]:
+        """Yield each overload's annotations and recursively walk their subvalues."""
+        for value in self.get_annotation_values():
+            yield from value.walk_values()
 
     def get_asynq_value(self) -> "OverloadedSignature":
         return OverloadedSignature([sig.get_asynq_value() for sig in self.signatures])
@@ -4095,13 +4180,17 @@ def signatures_have_relation(
     my_kwargs = left.get_param_of_kind(ParameterKind.VAR_KEYWORD)
     their_kwargs = right.get_param_of_kind(ParameterKind.VAR_KEYWORD)
     their_ellipsis = right.get_param_of_kind(ParameterKind.ELLIPSIS)
-    if my_kwargs is not None and isinstance(my_kwargs.get_annotation(), TypedDictValue):
+    my_kwargs_annotation = my_kwargs.get_annotation() if my_kwargs is not None else None
+    if isinstance(my_kwargs_annotation, TypedDictValue):
         accepts_arbitrary_keywords = (
             their_kwargs is not None
             or their_ellipsis is not None
             or right.get_param_of_kind(ParameterKind.PARAM_SPEC) is not None
         )
-        if not accepts_arbitrary_keywords:
+        if (
+            my_kwargs_annotation.extra_keys is not NO_RETURN_VALUE
+            and not accepts_arbitrary_keywords
+        ):
             return CanAssignError(
                 f"{right} does not accept arbitrary keyword arguments"
             )

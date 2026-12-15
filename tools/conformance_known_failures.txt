@@ -2,16 +2,6 @@
 # If a listed case starts passing, or an unlisted case starts failing,
 # the conformance CI workflow should fail and this file should be updated.
 
-# https://github.com/python/typing/pull/2298
-narrowing_typeis
-
-# Doesn't detect when you use a TypeVar in the wrong place
-generics_syntax_scoping
-
-# Various issues, defaults not correctly implemented
-generics_defaults
-generics_defaults_referential
-
 # Fails to reject "x" | int annotations that fail at runtime
 # Does not correctly pick up forward refs in unimportable module
 annotations_forward_refs
@@ -32,20 +22,7 @@ specialtypes_never
 # Fails to reject various weird annotations
 aliases_type_statement
 aliases_implicit
-aliases_typealiastype
 annotations_typeexpr
 typeforms_typeform
 literals_parameterizations
 qualifiers_annotated
-
-# pycroscope doesn't handle relations between TypedDict and dict etc. correctly
-typeddicts_type_consistency
-
-# pycroscope uses Literal[] over float
-namedtuples_define_class
-
-# https://github.com/python/typing/issues/2259
-dataclasses_descriptors
-
-# Newly added on typing; pycroscope doesn't fully implement disjoint_base yet
-directives_disjoint_base

@@ -14,7 +14,7 @@ import typing
 from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from re import Pattern
-from types import FunctionType, MethodType, ModuleType
+from types import CodeType, FunctionType, MethodType, ModuleType
 from typing import Any, Generic, TypeVar
 from unittest import mock
 
@@ -112,6 +112,8 @@ from .value import (
     is_iterable,
     iter_type_params_in_value,
     make_coro_type,
+    pack_typevartuple_binding,
+    split_variadic_type_arguments,
     type_param_to_value,
     with_type_param_owner,
 )
@@ -145,6 +147,17 @@ def _substitute_generic_base_args(
     return specialized
 
 
+def _specialization_argument_matches_type_param(
+    type_param: TypeParam, argument: Value
+) -> bool:
+    if not isinstance(type_param, ParamSpecParam):
+        return True
+    if argument == KnownValue(Ellipsis):
+        return True
+    normalized = coerce_paramspec_specialization_to_input_sig(argument)
+    return isinstance(normalized, (InputSigValue, AnyValue))
+
+
 # types.MethodWrapperType in 3.7+
 MethodWrapperType = type(object().__str__)
 
@@ -169,6 +182,71 @@ def _unwrap_overload_callable(func: Callable[..., Any]) -> Callable[..., Any]:
             return unwrapped
         seen.add(id(wrapped))
         unwrapped = wrapped
+
+
+def _get_overload_callable_code(obj: object) -> CodeType | None:
+    obj = safe_getattr(obj, "__func__", obj)
+    if not isinstance(obj, FunctionType):
+        return None
+    unwrapped = _unwrap_overload_callable(obj)
+    if not isinstance(unwrapped, FunctionType):
+        return None
+    return unwrapped.__code__
+
+
+def _filter_overloads_for_callable(
+    obj: object,
+    overloads: Sequence[Callable[..., Any]],
+    *,
+    earlier_implementations: Sequence[Callable[..., Any]] = (),
+) -> list[Callable[..., Any]]:
+    """Return overload declarations between the surrounding implementations.
+
+    Runtime overload registries are keyed by module and qualified name, so distinct
+    implementations with the same qualified name may share an entry. The concrete
+    implementation is the upper boundary. Callers that know about earlier related
+    implementations, such as accessors on the same property, may also provide the
+    lower boundaries needed to split the registry into separate overload blocks.
+
+    If source locations are unavailable or incomparable, retain the registry's
+    answer because filtering it reliably is impossible.
+    """
+    implementation_code = _get_overload_callable_code(obj)
+    if implementation_code is None:
+        return list(overloads)
+    if any(
+        _get_overload_callable_code(overload) is implementation_code
+        for overload in overloads
+    ):
+        # Overload-only protocols leave one of their declarations as the runtime
+        # member. There is no concrete implementation to use as a boundary.
+        return list(overloads)
+    earlier_implementation_lines = []
+    for earlier_implementation in earlier_implementations:
+        earlier_code = _get_overload_callable_code(earlier_implementation)
+        if earlier_code is None:
+            continue
+        if (
+            earlier_code.co_filename == implementation_code.co_filename
+            and earlier_code.co_firstlineno < implementation_code.co_firstlineno
+        ):
+            earlier_implementation_lines.append(earlier_code.co_firstlineno)
+    lower_bound = max(earlier_implementation_lines, default=-1)
+
+    result = []
+    for overload in overloads:
+        overload_code = _get_overload_callable_code(overload)
+        if overload_code is None:
+            return list(overloads)
+        if overload_code.co_filename != implementation_code.co_filename:
+            return list(overloads)
+        if (
+            lower_bound
+            < overload_code.co_firstlineno
+            < implementation_code.co_firstlineno
+        ):
+            result.append(overload)
+    return result
 
 
 @used  # exposed as an API
@@ -239,7 +317,13 @@ class AnnotationsContext(Context):
 
     def get_name(self, node: ast.Name) -> Value:
         if self.globals is not None:
-            return self.get_name_from_globals(node.id, self.globals)
+            return self.get_name_from_globals(
+                node.id,
+                self.globals,
+                localns=(
+                    vars(self.self_key) if isinstance(self.self_key, type) else None
+                ),
+            )
         return self.handle_undefined_name(node.id)
 
 
@@ -824,6 +908,54 @@ class ArgSpecCache:
             raise TypeError(f"failed to find a concrete signature or {obj}")
         return replace(sig, allow_call=allow_call)
 
+    def get_property_accessor_overload_signature(
+        self, prop: property, accessor: Callable[..., Any]
+    ) -> OverloadedSignature | None:
+        """Return only the overloads associated with one property accessor."""
+        return self._get_overloaded_signature(
+            accessor,
+            None,
+            False,
+            earlier_implementations=tuple(
+                candidate
+                for candidate in (prop.fget, prop.fset, prop.fdel)
+                if candidate is not None and candidate is not accessor
+            ),
+        )
+
+    def _get_overloaded_signature(
+        self,
+        obj: object,
+        impl: Impl | None,
+        is_asynq: bool,
+        *,
+        earlier_implementations: Sequence[Callable[..., Any]] = (),
+    ) -> OverloadedSignature | None:
+        inner_obj = safe_getattr(obj, "__func__", obj)
+        if safe_hasattr(inner_obj, "__module__") and safe_hasattr(
+            inner_obj, "__qualname__"
+        ):
+            for get_overloads_func in _GET_OVERLOADS:
+                overloads = _filter_overloads_for_callable(
+                    inner_obj,
+                    get_overloads_func(inner_obj),
+                    earlier_implementations=earlier_implementations,
+                )
+                signature = self._maybe_make_overloaded_signature(
+                    overloads, impl, is_asynq
+                )
+                if signature is not None:
+                    return signature
+        fq_name = get_fully_qualified_name(obj)
+        if fq_name is None:
+            return None
+        overloads = _filter_overloads_for_callable(
+            obj,
+            pycroscope_get_overloads(fq_name),
+            earlier_implementations=earlier_implementations,
+        )
+        return self._maybe_make_overloaded_signature(overloads, impl, is_asynq)
+
     def _cached_get_argspec(
         self,
         obj: object,
@@ -948,23 +1080,11 @@ class ArgSpecCache:
         # Must be after the check for bound methods, because otherwise we
         # won't bind self correctly.
         if not in_overload_resolution:
-            for get_overloads_func in _GET_OVERLOADS:
-                inner_obj = safe_getattr(obj, "__func__", obj)
-                if safe_hasattr(inner_obj, "__module__") and safe_hasattr(
-                    inner_obj, "__qualname__"
-                ):
-                    sig = self._maybe_make_overloaded_signature(
-                        get_overloads_func(inner_obj), impl, is_asynq
-                    )
-                    if sig is not None:
-                        return sig
+            sig = self._get_overloaded_signature(obj, impl, is_asynq)
+            if sig is not None:
+                return sig
             fq_name = get_fully_qualified_name(obj)
             if fq_name is not None:
-                sig = self._maybe_make_overloaded_signature(
-                    pycroscope_get_overloads(fq_name), impl, is_asynq
-                )
-                if sig is not None:
-                    return sig
                 evaluator_sig = self._maybe_make_evaluator_sig(obj, impl, is_asynq)
                 if evaluator_sig is not None:
                     return evaluator_sig
@@ -1493,8 +1613,9 @@ class ArgSpecCache:
     ) -> list[Value]:
         """Map concrete generic args to declared type parameters.
 
-        TypeVarTuple parameters consume zero or more type arguments and are
-        represented as tuple values during substitution.
+        The returned list has one canonical value per declared parameter:
+        ParamSpecs use InputSigValue and TypeVarTuples use
+        TypeVarTupleBindingValue.
         """
 
         if not type_params:
@@ -1508,6 +1629,25 @@ class ArgSpecCache:
             )
             for arg in generic_args
         )
+
+        if (
+            len(type_params) == 1
+            and isinstance(type_params[0], ParamSpecParam)
+            and generic_args
+        ):
+            if len(generic_args) == 1:
+                value = coerce_paramspec_specialization_to_input_sig(generic_args[0])
+                if not isinstance(value, InputSigValue):
+                    value = coerce_paramspec_specialization_to_input_sig(
+                        SequenceValue(tuple, [(False, value)])
+                    )
+            else:
+                value = coerce_paramspec_specialization_to_input_sig(
+                    SequenceValue(
+                        tuple, [(False, argument) for argument in generic_args]
+                    )
+                )
+            return [value]
 
         def _coerce_specialized_arg(type_param: TypeParam, value: Value) -> Value:
             if isinstance(type_param, ParamSpecParam):
@@ -1542,14 +1682,12 @@ class ArgSpecCache:
             variadic_arg = generic_args[variadic_index]
             if isinstance(variadic_arg, (TypeVarTupleValue, TypeVarTupleBindingValue)):
                 return list(generic_args)
-        # TODO: This still materializes a TypeVarTuple slot as SequenceValue(tuple, ...)
-        # while other code paths use TypeVarTupleBindingValue for the same concept.
-        # That split makes empty and partially-specialized variadics easy to mishandle.
-        # Refactor this helper to produce the same canonical binding wrapper as
-        # match_typevar_arguments()/TypeVarMap, then update the downstream callers to
-        # consume that single representation.
-        split = self._split_variadic_generic_args(
-            type_params, generic_args, variadic_index
+        split = split_variadic_type_arguments(
+            type_params,
+            generic_args,
+            variadic_index,
+            param_has_default=self._specialization_param_has_default,
+            argument_matches_type_param=_specialization_argument_matches_type_param,
         )
         if split is None:
             return list(generic_args)
@@ -1573,13 +1711,19 @@ class ArgSpecCache:
                     )
                 )
             elif i == variadic_index:
-                value = SequenceValue(
-                    tuple,
-                    [
-                        (False, member)
-                        for member in generic_args[variadic_start:variadic_end]
-                    ],
-                )
+                variadic_args = generic_args[variadic_start:variadic_end]
+                if (
+                    not variadic_args
+                    and type_params[i].default is not None
+                    and use_defaults_for_omitted_args
+                ):
+                    value = self._default_type_argument_for_param(
+                        type_params[i], variadic_substitutions, use_defaults=True
+                    )
+                else:
+                    value = TypeVarTupleBindingValue(
+                        pack_typevartuple_binding(variadic_args)
+                    )
             else:
                 suffix_index = i - variadic_index - 1
                 value = (
@@ -1599,34 +1743,6 @@ class ArgSpecCache:
                 type_params[i], value
             )
         return specialized
-
-    def _split_variadic_generic_args(
-        self,
-        type_params: Sequence[TypeParam],
-        generic_args: Sequence[Value],
-        variadic_index: int,
-    ) -> tuple[int, int] | None:
-        suffix_params = type_params[variadic_index + 1 :]
-        prefix_explicit_count = min(variadic_index, len(generic_args))
-        while prefix_explicit_count >= 0:
-            if any(
-                not self._specialization_param_has_default(type_param)
-                for type_param in type_params[prefix_explicit_count:variadic_index]
-            ):
-                prefix_explicit_count -= 1
-                continue
-            suffix_explicit_count = min(
-                len(suffix_params), len(generic_args) - prefix_explicit_count
-            )
-            omitted_suffix_count = len(suffix_params) - suffix_explicit_count
-            if any(
-                not self._specialization_param_has_default(type_param)
-                for type_param in suffix_params[:omitted_suffix_count]
-            ):
-                prefix_explicit_count -= 1
-                continue
-            return prefix_explicit_count, suffix_explicit_count
-        return None
 
     def _specialization_param_has_default(self, type_param: TypeParam) -> bool:
         if type_param.default is not None:
@@ -1705,12 +1821,15 @@ class ArgSpecCache:
     ) -> GenericBases | None:
         if bases is None:
             return None
-        # Put Generic first since it determines the order of the typevars. This matters
-        # for typing.Coroutine.
+        # Generic and Protocol explicitly determine the order of the typevars,
+        # even when another base mentions them in a different order.
         bases = sorted(
             bases,
             key=lambda base: not isinstance(base, TypedValue)
-            or base.typ is not Generic,
+            or not (
+                is_typing_name(base.typ, "Generic")
+                or is_typing_name(base.typ, "Protocol")
+            ),
         )
         raw_typevars = tuple(
             uniq_chain(tuple(iter_type_params_in_value(base)) for base in bases)

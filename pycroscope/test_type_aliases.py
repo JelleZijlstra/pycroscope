@@ -678,10 +678,9 @@ class TestTypeAliasType(TestNameCheckVisitorBase):
 
     @skip_before((3, 12))
     def test_312_runtime_typealiastype_conformance_specializations(self):
-        self.assert_passes("""
-            from typing import Callable, TypeAliasType, TypeVar, TypeVarTuple
-
-            from typing_extensions import ParamSpec
+        self.assert_passes(
+            """
+            from typing import Callable, ParamSpec, TypeAliasType, TypeVar, TypeVarTuple
 
             S = TypeVar("S")
             TStr = TypeVar("TStr", bound=str)
@@ -698,7 +697,9 @@ class TestTypeAliasType(TestNameCheckVisitorBase):
             x2: GoodAlias[int, str, ..., int, str]
             x3: GoodAlias[int, str, [int, str], *tuple[int, str, int]]
             x4: GoodAlias[int, int, ...]  # E: invalid_specialization
-        """)
+        """,
+            run_in_both_module_modes=True,
+        )
 
     @skip_before((3, 12))
     def test_312_runtime_typealiastype_scope_checks(self):
@@ -716,6 +717,31 @@ class TestTypeAliasType(TestNameCheckVisitorBase):
             class C(Generic[T]):
                 Good = TypeAliasType("Good", list[T])
         """)
+
+    @skip_before((3, 12))
+    def test_312_nested_identity_alias(self):
+        self.assert_passes(
+            """
+            type Identity[T] = T
+
+            def f(value: Identity[Identity[int]]) -> str:
+                return value  # E: incompatible_return_value
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 12))
+    def test_312_used_alias_cycle(self):
+        self.assert_passes(
+            """
+            type A = B  # E: invalid_type_alias
+            type B = A  # E: invalid_type_alias
+
+            def f(value: A) -> B:
+                return value
+            """,
+            run_in_both_module_modes=True,
+        )
 
     @skip_before((3, 12))
     def test_312_runtime_typealiastype_cycles(self):

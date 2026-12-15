@@ -1012,7 +1012,7 @@ def test_get_attribute_prefers_metaclass_data_descriptor_on_class_access() -> No
     assert attribute.value == TypedValue(int)
 
 
-def test_get_attribute_uses_typeshed_types_for_type_descriptors() -> None:
+def test_get_attribute_uses_typeshed_type_for_runtime_descriptor() -> None:
     checker = Checker()
     type_object = checker.make_type_object(int)
 
@@ -1023,46 +1023,6 @@ def test_get_attribute_uses_typeshed_types_for_type_descriptors() -> None:
     assert doc_attr.is_metaclass_owner
     assert doc_attr.is_property
     assert doc_attr.value == TypedValue(str) | KnownValue(None)
-
-    name_attr = type_object.get_attribute(
-        "__name__", AttributePolicy(on_class=True, receiver=KnownValue(int))
-    )
-    assert name_attr is not None
-    assert name_attr.is_metaclass_owner
-    assert name_attr.is_property
-    assert name_attr.value == TypedValue(str)
-
-    qualname_attr = type_object.get_attribute(
-        "__qualname__", AttributePolicy(on_class=True, receiver=TypedValue(int))
-    )
-    assert qualname_attr is not None
-    assert qualname_attr.is_metaclass_owner
-    assert qualname_attr.is_property
-    assert qualname_attr.value == TypedValue(str)
-
-    module_attr = type_object.get_attribute(
-        "__module__", AttributePolicy(on_class=True, receiver=TypedValue(int))
-    )
-    assert module_attr is not None
-    assert module_attr.is_metaclass_owner
-    assert module_attr.is_property
-    assert module_attr.value == TypedValue(str)
-
-    mro_attr = type_object.get_attribute(
-        "__mro__", AttributePolicy(on_class=True, receiver=TypedValue(int))
-    )
-    assert mro_attr is not None
-    assert mro_attr.is_metaclass_owner
-    assert mro_attr.is_property
-    assert mro_attr.value == GenericValue(tuple, [TypedValue(type)])
-
-    bases_attr = type_object.get_attribute(
-        "__bases__", AttributePolicy(on_class=True, receiver=TypedValue(int))
-    )
-    assert bases_attr is not None
-    assert bases_attr.is_metaclass_owner
-    assert bases_attr.is_property
-    assert bases_attr.value == GenericValue(tuple, [TypedValue(type)])
 
 
 class TestNumerics(TestNameCheckVisitorBase):
@@ -1348,7 +1308,7 @@ class TestSyntheticType(TestNameCheckVisitorBase):
     def test_paramspec_callable_protocol_equivalence(self):
         from typing import Callable, ParamSpec, Protocol, TypeAlias
 
-        P = ParamSpec("P")
+        P = ParamSpec("P", contravariant=True)
 
         class ProtocolWithP(Protocol[P]):
             def __call__(self, *args: P.args, **kwargs: P.kwargs) -> None: ...
@@ -1364,10 +1324,11 @@ class TestSyntheticType(TestNameCheckVisitorBase):
     def test_protocol_receiver_constraints_with_typevartuple(self):
         self.assert_passes(
             """
-            from typing import Generic, Protocol, TypeVar, TypeVarTuple
+            from typing import Generic, Protocol, TypeVar
+            from typing_extensions import TypeVarTuple
 
             T_co = TypeVar("T_co", covariant=True)
-            Ts = TypeVarTuple("Ts")
+            Ts = TypeVarTuple("Ts", covariant=True)
 
             class Box(Generic[T_co, *Ts]):
                 def head(self) -> T_co:
@@ -1397,7 +1358,7 @@ class TestSyntheticType(TestNameCheckVisitorBase):
         from typing import Any, Callable, ParamSpec, Protocol, TypeVar
 
         T_contra = TypeVar("T_contra", contravariant=True)
-        P = ParamSpec("P")
+        P = ParamSpec("P", contravariant=True)
 
         class ProtoAnyTail(Protocol):
             def __call__(self, *args: Any, **kwargs: Any) -> None: ...
@@ -1779,7 +1740,30 @@ class TestSyntheticType(TestNameCheckVisitorBase):
             bad_settable3,
         )
 
-    @assert_passes()
+    @assert_passes(run_in_both_module_modes=True)
+    def test_classvar_protocol_rejects_instance_only_member(self):
+        from typing import ClassVar, Protocol
+
+        class WantsClassVar(Protocol):
+            val: ClassVar[int]
+
+        class HasInstanceVal:
+            def __init__(self) -> None:
+                self.val: int = 42
+
+        instance = HasInstanceVal()
+        bad: WantsClassVar = instance  # E: incompatible_assignment
+
+        class HasClassVal:
+            val = 0
+
+            def __init__(self) -> None:
+                self.val = 42
+
+        good: WantsClassVar = HasClassVal()
+        print(bad, good)
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_protocol_readonly_data_member(self):
         from functools import cached_property
         from typing import Protocol, Sequence
@@ -1817,6 +1801,22 @@ class TestSyntheticType(TestNameCheckVisitorBase):
         ok4: WantsReadOnlyData = CachedPropertyImpl()
         bad: WantsReadOnlyData = BadTypeImpl()  # E: incompatible_assignment
         print(ok1, ok2, ok3, ok4, bad)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_protocol_readonly_data_member_accepts_classvar(self):
+        from typing import ClassVar, Protocol, Sequence
+
+        from typing_extensions import ReadOnly
+
+        class WantsReadOnlyData(Protocol):
+            val: ReadOnly[Sequence[float]]
+
+        class SharedValue:
+            val: ClassVar[list[float]] = []
+
+        instance_ok: WantsReadOnlyData = SharedValue()
+        class_ok: WantsReadOnlyData = SharedValue
+        print(instance_ok, class_ok)
 
     @assert_passes()
     def test_protocol_with_runtime_property_without_getter(self):
@@ -2003,6 +2003,63 @@ class TestSyntheticType(TestNameCheckVisitorBase):
         assert_type(Box(i, s).second, str)
         assert_type(Box[bool](True, s).first, bool)
         assert_type(Box[bool](True, s).second, str)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_bare_generic_instance_attributes_use_defaults(self):
+        from typing import Any, Callable, Generic
+
+        from typing_extensions import ParamSpec, TypeVar, assert_type
+
+        T = TypeVar("T")
+        NestedDefaultT = TypeVar("NestedDefaultT", default=list[T])
+        DefaultT = TypeVar("DefaultT", default=int)
+
+        class WithNestedDefault(Generic[T, NestedDefaultT]):
+            required: T
+            nested: NestedDefaultT
+
+        class BareSubclass(WithNestedDefault):
+            pass
+
+        class WithTypeVarDefault(Generic[DefaultT]):
+            value: DefaultT
+
+        P = ParamSpec("P", default=[str, int])
+
+        class WithParamSpecDefault(Generic[P]):
+            callback: Callable[P, None]
+
+        def check(
+            nested: WithNestedDefault,  # E: missing_generic_parameters
+            child: BareSubclass,
+            typevar: WithTypeVarDefault,
+            paramspec: WithParamSpecDefault,
+        ) -> None:
+            assert_type(nested.required, Any)
+            assert_type(nested.nested, list[Any])
+            assert_type(child.required, Any)
+            assert_type(child.nested, list[Any])
+            assert_type(typevar.value, int)
+            assert_type(paramspec.callback, Callable[[str, int], None])
+
+    @skip_before((3, 11))
+    def test_bare_generic_typevartuple_attribute_uses_default(self):
+        self.assert_passes(
+            """
+            from typing import Generic
+
+            from typing_extensions import TypeVarTuple, Unpack, assert_type
+
+            Ts = TypeVarTuple("Ts", default=Unpack[tuple[str, int]])
+
+            class WithTypeVarTupleDefault(Generic[Unpack[Ts]]):
+                elements: tuple[Unpack[Ts]]
+
+            def check(typevartuple: WithTypeVarTupleDefault) -> None:
+                assert_type(typevartuple.elements, tuple[str, int])
+            """,
+            run_in_both_module_modes=True,
+        )
 
     @assert_passes()
     def test_protocol_hash_method_accepts_class_object_metaclass_hash(self):

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pycroscope"
-version = "0.4.0"
+version = "0.5.0"
 description = "A static analyzer for Python"
 readme = {file = "README.md", content-type = "text/markdown"}
 authors = [
@@ -24,7 +24,7 @@ classifiers = [
 
 dependencies = [
   "typeshed_client>=2.1.0",
-  "typing_extensions>=4.14.0",
+  "typing_extensions>=4.16.0",
   "tomli>=1.1.0; python_version < '3.11'",
 ]
 
@@ -54,6 +54,21 @@ test-runner = [
 coverage = [
   "pytest-cov",
 ]
+release = [
+  "scriv==1.8.0",
+]
+
+[tool.scriv]
+changelog = "docs/changelog.md"
+fragment_directory = "changelog.d"
+categories = []
+compact_fragments = true
+entry_title_template = "Version {{ version }} ({{ date.strftime('%B') }} {{ date.day }}, {{ date.year }})"
+format = "md"
+md_header_level = 2
+md_html_anchors = false
+new_fragment_template = "file: new_fragment.md.j2"
+version = "literal: pyproject.toml: project.version"
 
 [project.urls]
 Homepage = "https://github.com/JelleZijlstra/pycroscope"

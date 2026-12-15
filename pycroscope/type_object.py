@@ -91,6 +91,7 @@ from .value import (
     PartialValue,
     PartialValueOperation,
     PredicateValue,
+    PropertyAccessKind,
     PropertyInfo,
     Qualifier,
     SequenceValue,
@@ -119,6 +120,7 @@ from .value import (
     substitute_typevartuple_binding,
     tuple_members_from_value,
     type_param_to_value,
+    typevar_map_from_type_param_defaults,
     typevar_map_from_varlike_pairs,
     typevartuple_binding_to_generic_args,
     typevartuple_binding_to_tuple_value,
@@ -138,6 +140,7 @@ EXCLUDED_PROTOCOL_MEMBERS: set[str] = {
     "__new__",
     "__module__",
     "__parameters__",
+    "__type_params__",
     "__slots__",
     "__subclasshook__",
     "__weakref__",
@@ -239,6 +242,8 @@ class AttributePolicy:
     visitor: "pycroscope.name_check_visitor.NameCheckVisitor | None" = None
     node: ast.AST | None = None
     receiver_composite: Composite | None = None
+    property_access: PropertyAccessKind = PropertyAccessKind.read
+    """Which accessor to resolve when the attribute is a property."""
 
     def get_receiver_instance(self, ctx: CanAssignContext) -> Value:
         if self.on_class:
@@ -541,6 +546,7 @@ class TypeObject:
     _direct_bases: tuple[MroValue, ...] | None
     _mro: Sequence[MroEntry] | None
     _declared_type_params: tuple[TypeParam, ...] | None
+    _computing_declared_type_params: bool
     _declared_type_params_explicit: bool
     _is_final: bool | None
     _is_disjoint_base: bool | None
@@ -572,6 +578,7 @@ class TypeObject:
         self._direct_bases = None
         self._mro = None
         self._declared_type_params = None
+        self._computing_declared_type_params = False
         self._declared_type_params_explicit = False
         self._is_final = None
         self._is_disjoint_base = None
@@ -599,7 +606,9 @@ class TypeObject:
 
         direct_symbols: dict[str, ClassSymbol] = {}
         if isinstance(self.typ, type):
-            type_object_builder.add_runtime_declared_symbols(self.typ, direct_symbols)
+            type_object_builder.add_runtime_declared_symbols(
+                self.typ, direct_symbols, self._checker.arg_spec_cache
+            )
         if self._virtual_symbols is not None:
             _add_synthetic_declared_symbols(self._virtual_symbols, direct_symbols)
         synthetic_symbols: Mapping[str, ClassSymbol] = (
@@ -686,12 +695,32 @@ class TypeObject:
         ) or safe_getattr(self.typ, "__final__", False)
 
     def _compute_is_disjoint_base(self) -> bool:
+        if self.typ is object:
+            return True
+        runtime_disjoint = False
         if isinstance(self.typ, type):
             class_dict = safe_getattr(self.typ, "__dict__", None)
-            return isinstance(class_dict, Mapping) and bool(
-                class_dict.get("__disjoint_base__", False)
-            )
-        return bool(self._directly_disjoint_base)
+            if isinstance(class_dict, Mapping):
+                runtime_disjoint = bool(class_dict.get("__disjoint_base__", False)) or (
+                    "__slots__" in class_dict and bool(class_dict["__slots__"])
+                )
+        if runtime_disjoint or self._directly_disjoint_base:
+            return True
+        dataclass_info = self.get_direct_dataclass_info()
+        if dataclass_info is not None and dataclass_info.slots:
+            return True
+        slots_symbol = self.get_declared_symbol("__slots__")
+        if slots_symbol is None or slots_symbol.initializer is None:
+            return False
+        slots_value = replace_known_sequence_value(slots_symbol.initializer)
+        if isinstance(slots_value, SequenceValue):
+            members = slots_value.get_member_sequence()
+            return members is not None and bool(members)
+        return (
+            isinstance(slots_value, KnownValue)
+            and isinstance(slots_value.val, str)
+            and bool(slots_value.val)
+        )
 
     def _compute_is_protocol(self) -> bool:
         if isinstance(self.typ, ClassOwner):
@@ -708,10 +737,11 @@ class TypeObject:
     def _compute_protocol_members(self) -> set[str]:
         if not self.is_protocol():
             return set()
-        return (
+        members = (
             self._get_protocol_members_contributed_by_self()
             | self._get_protocol_members_contributed_by_protocol_bases()
         )
+        return members - EXCLUDED_PROTOCOL_MEMBERS
 
     def _compute_dataclass_fields(self) -> tuple[DataclassFieldRecord, ...]:
         import pycroscope.type_object_builder as type_object_builder
@@ -1022,7 +1052,7 @@ class TypeObject:
         self.set_direct_bases((TypedValue(tuple),))
         declared_symbols: dict[str, ClassSymbol] = {}
         type_object_builder.add_runtime_declared_symbols(
-            runtime_class, declared_symbols
+            runtime_class, declared_symbols, self._checker.arg_spec_cache
         )
         self.replace_virtual_symbols(declared_symbols)
         if namedtuple_fields:
@@ -1211,7 +1241,15 @@ class TypeObject:
 
     def get_declared_type_params(self) -> tuple[TypeParam, ...]:
         if self._declared_type_params is None:
-            self._declared_type_params = self._compute_declared_type_params()
+            if self._computing_declared_type_params:
+                # Stub bases can refer back to the class, e.g. str(Sequence[str]).
+                # Do not cache this fallback: the outer call computes the parameters.
+                return ()
+            self._computing_declared_type_params = True
+            try:
+                self._declared_type_params = self._compute_declared_type_params()
+            finally:
+                self._computing_declared_type_params = False
         return self._declared_type_params
 
     def get_substitutions(self, args: Sequence[Value]) -> TypeVarMap:
@@ -1256,6 +1294,29 @@ class TypeObject:
         if self._is_disjoint_base is None:
             self._is_disjoint_base = self._compute_is_disjoint_base()
         return self._is_disjoint_base
+
+    def get_inherited_disjoint_base(self) -> "TypeObject | None":
+        candidates: dict[ClassKey, TypeObject] = {}
+        for base_tobj in self.get_direct_base_type_objects():
+            candidate = base_tobj.get_disjoint_base()
+            if candidate is None:
+                return None
+            candidates[candidate.typ] = candidate
+        if not candidates:
+            return self._checker.make_type_object(object)
+        return next(
+            (
+                candidate
+                for candidate in candidates.values()
+                if all(candidate.is_in_mro(other.typ) for other in candidates.values())
+            ),
+            None,
+        )
+
+    def get_disjoint_base(self) -> "TypeObject | None":
+        if self.is_disjoint_base():
+            return self
+        return self.get_inherited_disjoint_base()
 
     def is_protocol(self) -> bool:
         if self._is_protocol is None:
@@ -1471,6 +1532,17 @@ class TypeObject:
             return attr
 
         declared_selected = self._select_declared_attribute(name, anchor=policy.anchor)
+        if (
+            policy.on_class
+            and self.is_protocol()
+            and any(
+                selected is not None and selected.symbol.is_readonly
+                for selected in declared_selected
+            )
+        ):
+            # PEP 767 does not specify a type for a read-only protocol member
+            # accessed through the protocol class, even if it exists at runtime.
+            declared_selected = (None, None)
         if policy.on_class:
             # Look for metaclass attributes
             metaclass_selected = self._select_metaclass_attribute(name)
@@ -1879,6 +1951,13 @@ class TypeObject:
                         owner=other_type_obj,
                         is_property=False,
                         is_metaclass_owner=False,
+                    )
+                if not is_class and ctx.is_instance_only_attribute(
+                    other_type_obj.typ, member
+                ):
+                    actual_attr = replace(
+                        actual_attr,
+                        symbol=replace(actual_attr.symbol, is_instance_only=True),
                     )
             if expected_attr is None:
                 # In static fallback mode, synthetic protocol members may not have
@@ -2581,9 +2660,17 @@ def _apply_descriptor_protocol_to_property(
         return _make_resolved_attribute(
             merged_attribute,
             value=merged_attribute.initializer or TypedValue(property),
-            is_property=False,
+            is_property=policy.property_access is not PropertyAccessKind.read,
         )
-    if property_info.fget is None or property_info.fget.initializer is None:
+    if policy.property_access is not PropertyAccessKind.read:
+        accessor = property_info.get_accessor(policy.property_access)
+        if accessor is None or accessor.initializer is None:
+            value = AnyValue(AnySource.inference)
+        else:
+            value = accessor.initializer
+        return _make_resolved_attribute(merged_attribute, value=value, is_property=True)
+    getter = property_info.get_accessor(PropertyAccessKind.read)
+    if getter is None or getter.initializer is None:
         return _make_error_attribute(
             merged_attribute,
             CanAssignError(
@@ -2593,7 +2680,7 @@ def _apply_descriptor_protocol_to_property(
     receiver_arg = policy.get_self_value(
         ctx, is_metaclass=merged_attribute.is_metaclass_owner
     )
-    fget = property_info.fget.initializer
+    fget = getter.initializer
     value = _make_call(fget, (receiver_arg,), policy=policy, ctx=ctx)
     return _make_resolved_attribute(merged_attribute, value=value, is_property=True)
 
@@ -2895,19 +2982,29 @@ def _apply_descriptor_protocol(
     ):
         return _apply_descriptor_protocol_to_classmethod(merged_attribute, ctx, policy)
 
-    if merged_attribute.is_method or (
-        merged_attribute.initializer is not None
-        and _is_method_like(merged_attribute.initializer)
-        and merged_attribute.annotation is None
-    ):
+    initializer = merged_attribute.initializer
+    initializer_is_method_like = initializer is not None and _is_method_like(
+        initializer
+    )
+    if (
+        merged_attribute.is_method
+        and (
+            initializer is None
+            or initializer_is_method_like
+            or isinstance(initializer, (AnyValue, CallableValue))
+        )
+    ) or (initializer_is_method_like and merged_attribute.annotation is None):
         return _apply_descriptor_protocol_to_method(
             merged_attribute, ctx, policy, is_instance_access=is_instance_access
         )
 
-    if merged_attribute.initializer is not None and _is_descriptor(
-        merged_attribute.initializer, ctx
-    ):
+    if initializer is not None and _is_descriptor(initializer, ctx):
         return _apply_descriptor_protocol_to_descriptor(
+            merged_attribute, ctx, policy, is_instance_access=is_instance_access
+        )
+
+    if merged_attribute.is_method:
+        return _apply_descriptor_protocol_to_method(
             merged_attribute, ctx, policy, is_instance_access=is_instance_access
         )
 
@@ -2957,6 +3054,15 @@ def _is_descriptor(value: Value, ctx: CanAssignContext) -> bool:
         _descriptor_has_method(value, "__get__", ctx)
         or _descriptor_has_method(value, "__set__", ctx)
         or _descriptor_has_method(value, "__delete__", ctx)
+    )
+
+
+def is_nonmethod_descriptor(value: Value, ctx: CanAssignContext) -> bool:
+    """Whether a value is a descriptor that should not bind as a method."""
+    return (
+        not isinstance(replace_fallback(value), CallableValue)
+        and not _is_method_like(value)
+        and _is_descriptor(value, ctx)
     )
 
 
@@ -3300,12 +3406,7 @@ def _get_tv_map_for_mro(
                 )
             return substituted
         else:
-            substitutions = TypeVarMap()
-            for param in params:
-                substitutions = substitutions.with_value(
-                    param, AnyValue(AnySource.generic_argument)
-                )
-            return substitutions
+            return typevar_map_from_type_param_defaults(params)
     else:
         return TypeVarMap()
 
@@ -3349,12 +3450,7 @@ def _match_up_generic_params(
     returning a mapping of type variables to values."""
     seq = match_typevar_arguments(type_params, generic_args)
     if seq is None:
-        substitutions = TypeVarMap()
-        for param in type_params:
-            substitutions = substitutions.with_value(
-                param, default_value_for_type_param(param)
-            )
-        return substitutions
+        return typevar_map_from_type_param_defaults(type_params)
     return typevar_map_from_varlike_pairs(seq)
 
 
@@ -3471,7 +3567,11 @@ def is_compatible_attribute(
     strict_variance: bool = False,
     relation_ctx: RelationContext | None = None,
 ) -> CanAssign:
-    if child_attr.symbol.is_classvar and base_attr.symbol.is_instance_only:
+    if (
+        child_attr.symbol.is_classvar
+        and base_attr.symbol.is_instance_only
+        and not base_attr.symbol.is_readonly
+    ):
         return CanAssignError(
             f"{attr_name} is an instance variable on base class {base_attr.owner}, "
             f"but a class variable on child class {child_attr.owner}"

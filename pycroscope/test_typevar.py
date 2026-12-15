@@ -336,6 +336,27 @@ class TestTypeVar(TestNameCheckVisitorBase):
             ...
 
     @assert_passes(run_in_both_module_modes=True)
+    def test_nested_typevar_in_implicit_generic_base(self):
+        from collections.abc import Sequence
+        from typing import Generic, TypeVar
+
+        T = TypeVar("T")
+
+        class Field(Generic[T]):
+            def serialize(self, value: T) -> str:
+                return repr(value)
+
+            def validate(self, value: T) -> None:
+                pass
+
+        class SequenceField(Field[Sequence[T]]):
+            def prepare(self, value: Sequence[T]) -> str:
+                return self.serialize(value)
+
+            def validate(self, value: Sequence[T]) -> None:
+                super().validate(value)
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_typevar_scoping_in_annotations(self):
         from typing import Generic, TypeVar
 
@@ -450,14 +471,42 @@ class TestTypeVar(TestNameCheckVisitorBase):
             def __init__(self, value: T_co) -> None: ...
 
     @assert_passes(run_in_both_module_modes=True)
-    def test_protocol_paramspec_is_ignored_for_variance_check(self):
+    def test_protocol_paramspec_variance_is_checked(self):
         from typing import ParamSpec, Protocol, TypeVar
 
         P = ParamSpec("P")
+        P_contra = ParamSpec("P_contra", contravariant=True)
         R = TypeVar("R", covariant=True)
 
-        class Callback(Protocol[P, R]):
+        class BadCallback(Protocol[P, R]):  # E: invalid_protocol
             def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R: ...
+
+        class Callback(Protocol[P_contra, R]):
+            def __call__(
+                self, *args: P_contra.args, **kwargs: P_contra.kwargs
+            ) -> R: ...
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_protocol_variance_with_variadic_parameters(self):
+        from typing import Protocol, TypeVar
+
+        T_contra = TypeVar("T_contra", contravariant=True)
+
+        class Callback(Protocol[T_contra]):
+            def __call__(self, *args: T_contra, **kwargs: T_contra) -> None: ...
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_recursive_protocol_classmethod_receiver_does_not_affect_variance(self):
+        from typing import Protocol, TypeVar
+
+        T_co = TypeVar("T_co", covariant=True)
+        T_contra = TypeVar("T_contra", contravariant=True)
+
+        class Proto(Protocol[T_co, T_contra]):
+            def recurse(self) -> "Proto[T_co, T_contra]": ...
+
+            @classmethod
+            def consume(cls, value: T_contra) -> None: ...
 
     @assert_passes(run_in_both_module_modes=True)
     def test_protocol_output_only_covariant_typevar_is_valid(self):
@@ -585,13 +634,126 @@ class TestTypeVar(TestNameCheckVisitorBase):
         from typing_extensions import TypeVar
 
         TypeVar("GoodBound", bound=float, default=int)
-        TypeVar("BadBound", bound=str, default=int)  # E: incompatible_call
-        TypeVar("BadConstraint", float, str, default=int)  # E: incompatible_call
+        TypeVar("BadBound", bound=str, default=int)  # E: invalid_type_parameter_default
+        TypeVar(
+            "BadConstraint",
+            float,
+            str,
+            default=int,  # E: invalid_type_parameter_default
+        )
         Base = TypeVar("Base", int, str)
         TypeVar("GoodConstraint", int, str, bool, default=Base)
         TypeVar(
-            "BadConstraintTypeVar", bool, complex, default=Base  # E: incompatible_call
+            "BadConstraintTypeVar",
+            bool,
+            complex,
+            default=Base,  # E: invalid_type_parameter_default
         )
+
+    @skip_before((3, 11))
+    def test_type_parameter_default_kinds(self):
+        self.assert_passes(
+            """
+            from typing_extensions import ParamSpec, TypeVar, TypeVarTuple, Unpack
+
+            P = ParamSpec("P")
+            Ts = TypeVarTuple("Ts")
+
+            TypeVar("FromParamSpec", default=P)  # E: invalid_type_parameter_default
+            TypeVar(  # E: invalid_type_parameter_default
+                "FromTypeVarTuple", default=Unpack[Ts]
+            )
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 11))
+    def test_referential_paramspec_default(self):
+        self.assert_passes(
+            """
+            from typing import Callable, Generic
+            from typing_extensions import ParamSpec, assert_type
+
+            P = ParamSpec("P")
+            Q = ParamSpec("Q", default=P)
+
+            class Callbacks(Generic[P, Q]):
+                first: Callable[P, None]
+                second: Callable[Q, None]
+
+            def check(value: Callbacks[[int]]) -> None:
+                assert_type(value.first, Callable[[int], None])
+                assert_type(value.second, Callable[[int], None])
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 14))
+    def test_pep696_paramspec_and_typevartuple_defaults(self):
+        self.assert_passes(
+            """
+            from typing import Callable
+            from typing_extensions import assert_type
+
+            class CallbackBox[**P = [str, int]]:
+                callback: Callable[P, None]
+
+            class TupleBox[*Ts = *tuple[Later, int]]:
+                elements: tuple[*Ts]
+
+            class NativeCallbacks[**P, **Q = P]:
+                first: Callable[P, None]
+                second: Callable[Q, None]
+
+            class Later: ...
+
+            def check(
+                callback: CallbackBox,
+                packed: TupleBox,
+                native: NativeCallbacks[[bytes]],
+            ) -> None:
+                assert_type(callback.callback, Callable[[str, int], None])
+                assert_type(packed.elements, tuple[Later, int])
+                assert_type(native.first, Callable[[bytes], None])
+                assert_type(native.second, Callable[[bytes], None])
+
+            class TypeVarFromParamSpec[**P, T = P]:  # E: invalid_type_parameter_default
+                ...
+
+            class ParamSpecFromTypeVar[T, **P = T]:  # E: invalid_type_parameter_default
+                ...
+
+            class TypeVarTupleFromTypeVar[T, *Ts = *T]:  # E: invalid_type_parameter_default
+                ...
+
+            class InvalidParamSpecDefault[**P = int]:  # E: invalid_type_parameter_default
+                ...
+
+            class InvalidTypeVarTupleDefault[*Ts = tuple[int]]:  # E: invalid_type_parameter_default
+                ...
+
+            class InvalidTypeVarDefault[T = 42]:  # E: invalid_type_parameter_default
+                ...
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 11))
+    @assert_passes(run_in_both_module_modes=True)
+    def test_paramspec_default_must_be_parameter_list_ellipsis_or_paramspec(self):
+        from typing_extensions import ParamSpec, TypeVar
+
+        P = ParamSpec("P")
+        T = TypeVar("T")
+
+        ParamSpec("ListDefault", default=[str, int])
+        ParamSpec("EllipsisDefault", default=...)
+        ParamSpec("ParamSpecDefault", default=P)
+        ParamSpec("TypeDefault", default=int)  # E: invalid_type_parameter_default
+        ParamSpec(
+            "TupleDefault", default=(str, int)  # E: invalid_type_parameter_default
+        )
+        ParamSpec("TypeVarDefault", default=T)  # E: invalid_type_parameter_default
 
     @assert_passes()
     def test_typevar_default_is_not_used_as_fallback(self):
@@ -622,6 +784,41 @@ class TestTypeVar(TestNameCheckVisitorBase):
                 assert_type(ClassTypeVarTuple(), ClassTypeVarTuple[str, int])
                 assert_type(ClassTypeVarTuple[int, bool](), ClassTypeVarTuple[int, bool])
         """)
+
+    @skip_before((3, 11))
+    def test_defaulted_paramspec_after_typevartuple(self):
+        self.assert_passes(
+            """
+            from typing import Callable, Generic
+
+            from typing_extensions import ParamSpec, TypeVarTuple, Unpack, assert_type
+
+            Ts = TypeVarTuple("Ts")
+            DefaultTs = TypeVarTuple("DefaultTs", default=Unpack[tuple[int, str]])
+            P = ParamSpec("P", default=[float, bool])
+
+            class WithVariadics(Generic[Unpack[Ts], P]):
+                elements: tuple[Unpack[Ts]]
+                callback: Callable[P, None]
+
+            class WithVariadicDefaults(Generic[Unpack[DefaultTs], P]):
+                elements: tuple[Unpack[DefaultTs]]
+                callback: Callable[P, None]
+
+            def check(
+                defaulted: WithVariadics[int, str],
+                explicit: WithVariadics[int, str, [bytes]],
+                defaulted_pack: WithVariadicDefaults[[bytes]],
+            ) -> None:
+                assert_type(defaulted.elements, tuple[int, str])
+                assert_type(defaulted.callback, Callable[[float, bool], None])
+                assert_type(explicit.elements, tuple[int, str])
+                assert_type(explicit.callback, Callable[[bytes], None])
+                assert_type(defaulted_pack.elements, tuple[int, str])
+                assert_type(defaulted_pack.callback, Callable[[bytes], None])
+            """,
+            allow_import_failures=True,
+        )
 
     @skip_before((3, 11))
     def test_typevartuple_unpack_assignability(self):
@@ -704,7 +901,7 @@ class TestTypeVar(TestNameCheckVisitorBase):
         DefaultAfterVariadic = TypeVar("DefaultAfterVariadic", default=bool)
         P = ParamSpec("P", default=[str])
 
-        class BadOrder(Generic[DefaultT, T]): ...  # E: invalid_type_parameter
+        class BadOrder(Generic[DefaultT, T]): ...  # E: invalid_type_parameter_default
 
         class GoodAfterVariadic(Generic[Unpack[Ts], P]): ...
 
@@ -718,7 +915,7 @@ class TestTypeVar(TestNameCheckVisitorBase):
         Ts = TypeVarTuple("Ts")
         DefaultAfterVariadic = TypeVar("DefaultAfterVariadic", default=bool)
 
-        class BadAfterVariadic(  # E: invalid_type_parameter
+        class BadAfterVariadic(  # E: invalid_type_parameter_default
             Generic[Unpack[Ts], DefaultAfterVariadic]
         ): ...
 
@@ -732,7 +929,9 @@ class TestTypeVar(TestNameCheckVisitorBase):
         LaterT = TypeVar("LaterT")
         EarlierDefaultT = TypeVar("EarlierDefaultT", default=list[LaterT])
 
-        class Bad(Generic[EarlierDefaultT, LaterT]): ...  # E: invalid_type_parameter
+        class Bad(  # E: invalid_type_parameter_default
+            Generic[EarlierDefaultT, LaterT]
+        ): ...
 
     @skip_before((3, 13))
     def test_pep696_class_type_param_defaults_cannot_reference_later_params(self):
@@ -741,7 +940,7 @@ class TestTypeVar(TestNameCheckVisitorBase):
             class Good[T, U = tuple[T]]:
                 ...
 
-            class Bad[T = tuple[U], U]:  # E: undefined_name  # E: invalid_type_parameter
+            class Bad[T = tuple[U], U]:  # E: undefined_name  # E: invalid_type_parameter_default
                 ...
         """,
             allow_import_failures=True,
@@ -816,6 +1015,26 @@ class TestTypeVar(TestNameCheckVisitorBase):
 
         value: Baz[int, str] = Spam()
         assert_type(value, Baz[int, str])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_dependent_generic_default_specialization(self):
+        from typing import Generic
+
+        from typing_extensions import TypeVar, assert_type
+
+        T = TypeVar("T")
+        DefaultListT = TypeVar("DefaultListT", default=list[T])
+
+        class Box(Generic[T, DefaultListT]):
+            value: DefaultListT
+
+            def __init__(self, value: DefaultListT) -> None:
+                self.value = value
+
+        def capybara(box: Box[int]) -> None:
+            assert_type(box.value, list[int])
+
+        assert_type(Box[int]([]), Box[int, list[int]])
 
 
 class TestSolve(TestNameCheckVisitorBase):
@@ -1215,6 +1434,28 @@ class TestDunder(TestNameCheckVisitorBase):
 
 class TestGenericClasses(TestNameCheckVisitorBase):
     @skip_before((3, 12))
+    def test_paramspec_flat_specialization_constructor_does_not_crash(self):
+        self.assert_passes(
+            """
+            from typing import Generic, ParamSpec
+
+            class New[**P]:
+                pass
+
+            P = ParamSpec("P")
+
+            class Old(Generic[P]):
+                pass
+
+            new_one: New[[int]] = New[int]()
+            new_two: New[[int, str]] = New[int, str]()
+            old_one: Old[[int]] = Old[int]()
+            old_two: Old[[int, str]] = Old[int, str]()
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 12))
     def test_generic(self):
         self.assert_passes("""
             from typing_extensions import assert_type
@@ -1273,7 +1514,7 @@ class TestGenericClasses(TestNameCheckVisitorBase):
 
             T_co = TypeVar("T_co", covariant=True)
 
-            class GoodGenericBase(Protocol[T_co], Generic[T_co]):
+            class BadGenericBase(Protocol[T_co], Generic[T_co]):  # E: invalid_base
                 ...
 
             def capybara() -> None:
@@ -1335,6 +1576,68 @@ class TestGenericClasses(TestNameCheckVisitorBase):
         """)
 
     @skip_before((3, 12))
+    def test_pep695_type_parameter_scoping_rules(self):
+        self.assert_passes(
+            """
+            class LaterBound[S: list[T], T]:  # E: invalid_type_parameter
+                ...
+
+            class Outer[T]:
+                class Inner[T]:  # E: invalid_type_parameter
+                    ...
+
+                def method[T](self) -> None:  # E: invalid_type_parameter
+                    ...
+
+                type Alias[T] = T  # E: invalid_type_parameter
+
+            def outer[T]() -> None:
+                def inner[T]() -> None:  # E: invalid_type_parameter
+                    ...
+        """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 12))
+    def test_pep695_annotation_scopes_overlay_containing_scopes(self):
+        self.assert_passes(
+            """
+            from typing import Literal, ParamSpec, TypeVar, TypeVarTuple, assert_type
+
+            class Outer:
+                class Private:
+                    ...
+
+                class Inner[T](Private):
+                    ...
+
+                def method[T](self, value: Inner[T]) -> Inner[T]:
+                    return value
+
+            def identity[T](value: T) -> T:
+                return value
+
+            assert_type(identity("x"), Literal["x"])
+
+            class VariadicOuter[**P, *Ts]:
+                def method(self) -> None:
+                    assert_type(P, ParamSpec)
+                    assert_type(Ts, TypeVarTuple)
+
+            def make_outer(a: int, b: str) -> None:
+                class GenericOuter[T]:
+                    T = a
+
+                    class Inner:
+                        T = b
+
+                        def method(self) -> None:
+                            assert_type(T, TypeVar)
+        """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 12))
     def test_pep695_type_parameter_default_must_reference_earlier_params(self):
         self.assert_passes(
             """
@@ -1346,7 +1649,7 @@ class TestGenericClasses(TestNameCheckVisitorBase):
             T = TypeVar("T", default=tuple[U])
 
             def capybara() -> None:
-                class Bad(Generic[T, U]):  # E: invalid_type_parameter
+                class Bad(Generic[T, U]):  # E: invalid_type_parameter_default
                     ...
         """,
             run_in_both_module_modes=True,
@@ -1358,20 +1661,20 @@ class TestGenericClasses(TestNameCheckVisitorBase):
             class GoodBound[T: float = int]:
                 ...
 
-            class BadBound[T: str = int]:  # E: invalid_annotation
+            class BadBound[T: str = int]:  # E: invalid_type_parameter_default
                 ...
 
             class GoodConstraint[T: (int, str) = int]:
                 ...
 
-            class BadConstraint[T: (float, str) = int]:  # E: invalid_annotation
+            class BadConstraint[T: (float, str) = int]:  # E: invalid_type_parameter_default
                 ...
 
             class GoodConstraintTypeVar[Base: (int, str), T: (int, str, bool) = Base]:
                 ...
 
             class BadConstraintTypeVar[
-                # E: invalid_annotation
+                # E: invalid_type_parameter_default
                 Base: (int, str), T: (bool, complex) = Base
             ]:
                 ...
@@ -1383,7 +1686,8 @@ class TestGenericClasses(TestNameCheckVisitorBase):
             class AcceptsBoundTypeVar[Base: int, T: (int, str) = Base]:
                 ...
 
-            class RejectsBoundTypeVar[Base: bytes, T: (int, str) = Base]:  # E: invalid_annotation
+            # E: invalid_type_parameter_default
+            class RejectsBoundTypeVar[Base: bytes, T: (int, str) = Base]:
                 ...
         """)
 
@@ -1400,14 +1704,20 @@ class TestGenericClasses(TestNameCheckVisitorBase):
             "LiteralBad",
             Literal[1],
             Literal[2],
-            default=Literal[3],  # E: incompatible_call
+            default=Literal[3],  # E: invalid_type_parameter_default
         )
         BoundInt = TypeVar("BoundInt", bound=int)
         BoundDefaultOk = TypeVar(
-            "BoundDefaultOk", int, str, default=BoundInt  # E: incompatible_call
+            "BoundDefaultOk",
+            int,
+            str,
+            default=BoundInt,  # E: invalid_type_parameter_default
         )
         BoundDefaultBad = TypeVar(
-            "BoundDefaultBad", str, bytes, default=BoundInt  # E: incompatible_call
+            "BoundDefaultBad",
+            str,
+            bytes,
+            default=BoundInt,  # E: invalid_type_parameter_default
         )
 
         print(LiteralOk, LiteralBad, BoundDefaultOk, BoundDefaultBad)
@@ -1421,6 +1731,9 @@ class TestGenericClasses(TestNameCheckVisitorBase):
             class Array[*Ts]:
                 def pack(self, *args: *Ts) -> tuple[*Ts]:
                     return args
+
+            class Bad[*Ts1, *Ts2]:  # E: invalid_type_parameter
+                pass
 
             def capybara() -> None:
                 assert_type(Array[int, str]().pack(1, "x"), tuple[int, str])
@@ -1561,6 +1874,60 @@ class TestGenericClasses(TestNameCheckVisitorBase):
 
         contra_bad: Contra[object] = Contra[int]()  # E: incompatible_assignment
         contra_ok: Contra[int] = Contra[object]()
+
+    @skip_before((3, 12))
+    def test_infer_variance_from_recursive_alias(self):
+        self.assert_passes("""
+            from typing import Callable
+
+            type Plain = int | list[Plain]
+            type Tree[T] = T | tuple[Tree[T], ...]
+            type Mutable[T] = T | list[Mutable[T]]
+            type Flipped[T] = T | Callable[[Flipped[T]], None]
+            type Swapped[T, U] = T | tuple[Swapped[U, T], ...]
+            type Left[T] = T | tuple[Right[T], ...]
+            type Right[T] = tuple[Left[T], ...]
+
+            class PlainBox[T]:
+                def get(self) -> Plain:
+                    return 1
+
+            class Co[T]:
+                def get(self) -> Tree[T]:
+                    raise NotImplementedError
+
+            class Contra[T]:
+                def put(self, value: Tree[T]) -> None:
+                    pass
+
+            class Inv[T]:
+                def get(self) -> Mutable[T]:
+                    raise NotImplementedError
+
+            class Flip[T]:
+                def get(self) -> Flipped[T]:
+                    raise NotImplementedError
+
+            class Swap[T]:
+                def get(self) -> Swapped[int, T]:
+                    raise NotImplementedError
+
+            class Mutual[T]:
+                def get(self) -> Left[T]:
+                    raise NotImplementedError
+
+            def check(co: Co[int], contra: Contra[object], inv: Inv[int], flip: Flip[int]):
+                a: Co[object] = co
+                b: Contra[int] = contra
+                c: Inv[object] = inv  # E: incompatible_assignment
+                d: Flip[object] = flip  # E: incompatible_assignment
+                print(a, b, c, d)
+
+            def check_specializations(swap: Swap[int], mutual: Mutual[int]):
+                a: Swap[object] = swap
+                b: Mutual[object] = mutual
+                print(a, b)
+            """)
 
     @skip_before((3, 12))
     def test_infer_variance_from_member_annotations(self):
@@ -1769,6 +2136,75 @@ class TestGenericClasses(TestNameCheckVisitorBase):
         """)
 
     @skip_before((3, 12))
+    def test_infer_paramspec_variance(self):
+        self.assert_passes(
+            """
+            from typing import Callable
+
+            class Invariant[**P]:
+                callback: Callable[P, None]
+
+            class Contravariant[**P]:
+                def call(self, *args: P.args, **kwargs: P.kwargs) -> None:
+                    raise NotImplementedError
+
+            class Covariant[**P]:
+                def accept(self, callback: Callable[P, None]) -> None:
+                    raise NotImplementedError
+
+            invariant_bad1: Invariant[object] = Invariant[int]()  # E: incompatible_assignment
+            invariant_bad2: Invariant[int] = Invariant[object]()  # E: incompatible_assignment
+            contra_ok: Contravariant[int] = Contravariant[object]()
+            contra_bad: Contravariant[object] = Contravariant[int]()  # E: incompatible_assignment
+            co_ok: Covariant[object] = Covariant[int]()
+            co_bad: Covariant[int] = Covariant[object]()  # E: incompatible_assignment
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 12))
+    def test_infer_typevartuple_variance(self):
+        self.assert_passes(
+            """
+            class Contravariant[*Ts]:
+                def accept(self, value: tuple[*Ts]) -> None:
+                    raise NotImplementedError
+
+            class Covariant[*Ts]:
+                def produce(self) -> tuple[*Ts]:
+                    raise NotImplementedError
+
+            contra_ok: Contravariant[int] = Contravariant[object]()
+            contra_bad: Contravariant[object] = Contravariant[int]()  # E: incompatible_assignment
+            co_ok: Covariant[int, int] = Covariant[bool, bool]()
+            co_bad: Covariant[int, int] = Covariant[bool, object]()  # E: incompatible_assignment
+            unbounded_ok: Covariant[*tuple[object, ...]] = Covariant[*tuple[int, ...]]()
+            fixed_ok: Covariant[*tuple[int, ...]] = Covariant[int]()
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 12))
+    def test_infer_mixed_type_parameter_variance(self):
+        self.assert_passes(
+            """
+            class Mixed[T, *Ts, **P]:
+                def call(
+                    self, value: T, /, *args: P.args, **kwargs: P.kwargs
+                ) -> tuple[*Ts]:
+                    raise NotImplementedError
+
+            t_ok: Mixed[int, []] = Mixed[object, []]()
+            t_bad: Mixed[int, []] = Mixed[bool, []]()  # E: incompatible_assignment
+            ts_ok: Mixed[int, int, []] = Mixed[int, bool, []]()
+            ts_bad: Mixed[int, int, []] = Mixed[int, object, []]()  # E: incompatible_assignment
+            p_ok: Mixed[int, [int]] = Mixed[int, [object]]()
+            p_bad: Mixed[int, [int]] = Mixed[int, [bool]]()  # E: incompatible_assignment
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 12))
     def test_reject_legacy_typevar_in_generic_class_bases(self):
         self.assert_passes(
             """
@@ -1807,6 +2243,71 @@ class TestGenericClasses(TestNameCheckVisitorBase):
 
 
 class TestIntegration(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_wraps_paramspec_closure(self):
+        from collections.abc import Callable
+        from functools import wraps
+        from typing import TypeVar
+
+        from typing_extensions import ParamSpec, assert_type
+
+        P = ParamSpec("P")
+        R = TypeVar("R")
+
+        def decorate(func: Callable[P, R]) -> Callable[P, R]:
+            name = func.__name__
+
+            @wraps(func)
+            def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+                if not name:
+                    raise ValueError(name)
+                return func(*args, **kwargs)
+
+            return wrapper
+
+        def check():
+            @decorate
+            def target(value: int, *, suffix: str) -> str:
+                return str(value) + suffix
+
+            assert_type(target(1, suffix="!"), str)
+            target("bad", suffix="!")  # E: incompatible_argument
+            target(1)  # E: incompatible_call
+
+    @skip_before((3, 12))
+    def test_wraps_nested_generic_closure(self):
+        self.assert_passes(
+            """
+            from collections.abc import Callable
+            from functools import wraps
+            from typing import assert_type
+
+            def outer[**P, R](func: Callable[P, R]) -> Callable[P, R]:
+                def decorate[**Q, S](wrapped: Callable[Q, S]) -> Callable[Q, S]:
+                    name = wrapped.__name__
+
+                    @wraps(wrapped)
+                    def wrapper(*args: Q.args, **kwargs: Q.kwargs) -> S:
+                        if not name:
+                            raise ValueError(name)
+                        unused = 1  # E: unused_variable
+                        return wrapped(*args, **kwargs)
+
+                    return wrapper
+                return decorate(func)
+
+            def check():
+                @outer
+                def target(value: int, *, suffix: str) -> str:
+                    return str(value) + suffix
+
+                assert_type(target(1, suffix="!"), str)
+                target("bad", suffix="!")  # E: incompatible_argument
+                target(1)  # E: incompatible_call
+            """,
+            run_in_both_module_modes=True,
+        )
+
     @assert_passes()
     def test_wraps(self):
         import functools
@@ -1900,6 +2401,6 @@ class TestIntegration(TestNameCheckVisitorBase):
         from typing_extensions import TypeVar
 
         T = TypeVar("T")
-        U = TypeVar("U", default=42)  # E: incompatible_argument
-        V = TypeVar("V", bound=int, default=str)  # E: incompatible_call
-        W = TypeVar("W", int, str, default=bool)  # E: incompatible_call
+        U = TypeVar("U", default=42)  # E: invalid_type_parameter_default
+        V = TypeVar("V", bound=int, default=str)  # E: invalid_type_parameter_default
+        W = TypeVar("W", int, str, default=bool)  # E: invalid_type_parameter_default

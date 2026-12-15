@@ -32,7 +32,7 @@ import itertools
 import sys
 import types
 import typing
-from collections.abc import Callable, Container, Generator, Hashable, Mapping, Sequence
+from collections.abc import Callable, Container, Hashable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import InitVar, dataclass, field
 from types import GenericAlias
@@ -49,18 +49,15 @@ from typing import (
 from weakref import WeakKeyDictionary
 
 import typing_extensions
-from typing_extensions import (
-    NoDefault,
-    ParamSpec,
-    Protocol,
-    TypedDict,
-    TypeIs,
-    runtime_checkable,
-)
+from typing_extensions import NoDefault, Protocol, TypedDict, TypeIs, runtime_checkable
 
 import pycroscope
 from pycroscope.annotated_types import get_annotated_types_extension
-from pycroscope.input_sig import FullSignature, InputSigValue
+from pycroscope.input_sig import (
+    FullSignature,
+    InputSigValue,
+    coerce_paramspec_specialization_to_input_sig,
+)
 from pycroscope.relations import (
     HashableProtoValue,
     Relation,
@@ -168,14 +165,16 @@ from .value import (
     bound_self_type_from_class_key,
     class_owner_from_key,
     get_single_typevartuple_param,
-    get_typevar_variance,
+    get_type_param_variance,
     iter_type_params_in_value,
     match_typevar_arguments,
     replace_fallback,
     replace_known_sequence_value,
     stringify_object,
     type_param_to_value,
+    typevar_map_from_type_param_defaults,
     typevartuple_binding_to_generic_args,
+    typevartuple_value_to_members,
     unite_values,
 )
 
@@ -229,8 +228,10 @@ class AnnotationVisitor(ErrorContext, CanAssignContext, Protocol):
     def resolve_name(
         self,
         node: ast.Name,
+        *,
         error_node: ast.AST | None = None,
         suppress_errors: bool = False,
+        from_annotation: bool = False,
     ) -> tuple[Value, object]:
         raise NotImplementedError
 
@@ -242,6 +243,16 @@ class AnnotationVisitor(ErrorContext, CanAssignContext, Protocol):
 
     def get_type_alias_cache(self) -> dict[object, TypeAlias]:
         raise NotImplementedError
+
+
+def _annotation_evaluation_key(obj: object) -> object:
+    if isinstance(obj, str):
+        return (str, obj)
+    if isinstance(obj, typing.ForwardRef):
+        # Each TypedDict field gets a separate ForwardRef, even when the fields
+        # refer to the same recursive type in the same annotation context.
+        return (typing.ForwardRef, obj.__forward_arg__, obj.__forward_module__)
+    return id(obj)
 
 
 @dataclass
@@ -257,7 +268,15 @@ class Context:
     """While this is True, no annotation errors are emitted."""
     should_allow_undefined_names: bool = field(default=False, init=False)
     """While this is True, unresolved names may evaluate to an unknown type."""
-    _being_evaluated: dict[int, Value] = field(default_factory=dict, init=False)
+    in_string_annotation: bool = field(default=False, init=False)
+    _type_alias_cache: dict[object, TypeAlias] = field(default_factory=dict, init=False)
+    _runtime_annotation_cache: dict[object, AnnotationExpr] = field(
+        default_factory=dict, init=False
+    )
+    _runtime_annotation_references: list[object] = field(
+        default_factory=list, init=False
+    )
+    _runtime_annotation_depth: int = field(default=0, init=False)
     _invalid_self_nodes: set[int] = field(default_factory=set, init=False)
     visitor: AnnotationVisitor | None = field(default=None, kw_only=True)
     can_assign_ctx: CanAssignContext | None = field(default=None, kw_only=True)
@@ -275,27 +294,58 @@ class Context:
         """Temporarily treat undefined annotation names as unknown types."""
         return override(self, "should_allow_undefined_names", True)
 
-    def is_being_evaluted(self, obj: object) -> Value | None:
-        return self._being_evaluated.get(id(obj))
+    def evaluate_runtime_annotation(
+        self, obj: object, evaluator: Callable[[], AnnotationExpr], *, is_type: bool
+    ) -> AnnotationExpr:
+        """Evaluate one node in a runtime annotation graph.
 
-    @contextlib.contextmanager
-    def add_evaluation(
-        self, obj: object, name: str, module: str, evaluator: Callable[[], Value]
-    ) -> Generator[None, None, None]:
-        """Temporarily add an object to the set of objects being evaluated.
-
-        This is used to prevent infinite recursion when evaluating forward references.
-
+        Keep completed nodes and recursive references for this traversal only.
+        Expression parsing and type parsing have different qualifier semantics,
+        and active type-parameter bindings can change while resolving an alias.
         """
-        obj_id = id(obj)
-        value = TypeAliasValue(
-            name, module, self.get_type_alias(name, evaluator, lambda: [])
+        bindings = self.active_type_params.current_pep695_type_params()
+        key = (
+            is_type,
+            _annotation_evaluation_key(obj),
+            tuple((id(identity), id(param)) for identity, param in bindings.items()),
+            id(self.self_key),
+            id(self.new_type_param_owner),
+            self.should_suppress_errors,
+            self.should_allow_undefined_names,
+            self.in_string_annotation,
         )
-        self._being_evaluated[obj_id] = value
+        if key in self._runtime_annotation_cache:
+            return self._runtime_annotation_cache[key]
+        self._runtime_annotation_depth += 1
+        # Retain objects used in identity keys until the traversal ends.
+        self._runtime_annotation_references.extend(
+            (obj, self.self_key, self.new_type_param_owner, bindings)
+        )
+        final_value: Value = AnyValue(AnySource.inference)
+        if isinstance(obj, str):
+            name, module = obj, "<unknown>"
+        elif isinstance(obj, typing.ForwardRef):
+            name, module = obj.__forward_arg__, obj.__forward_module__ or "<unknown>"
+        else:
+            name = safe_getattr(obj, "__name__", type(obj).__name__)
+            module = safe_getattr(obj, "__module__", "<unknown>")
+        alias = TypeAlias(lambda: final_value, lambda: [])
+        self._runtime_annotation_cache[key] = AnnotationExpr(
+            self, TypeAliasValue(name, module, alias)
+        )
         try:
-            yield
+            final_expr = evaluator()
+            final_value = final_expr.to_value(allow_qualifiers=True, allow_empty=True)
+            self._runtime_annotation_cache[key] = final_expr
+            return final_expr
+        except BaseException:
+            self._runtime_annotation_cache.pop(key, None)
+            raise
         finally:
-            del self._being_evaluated[obj_id]
+            self._runtime_annotation_depth -= 1
+            if not self._runtime_annotation_depth:
+                self._runtime_annotation_cache.clear()
+                self._runtime_annotation_references.clear()
 
     def show_error(
         self,
@@ -349,11 +399,19 @@ class Context:
         )
         return AnyValue(AnySource.error)
 
-    def get_name_from_globals(self, name: str, globals: Mapping[str, Any]) -> Value:
+    def get_name_from_globals(
+        self,
+        name: str,
+        globals: Mapping[str, Any],
+        *,
+        localns: Mapping[str, object] | None = None,
+    ) -> Value:
         if (
             type_param := self.active_type_params.get_type_param_by_name(name)
         ) is not None:
             return type_param_to_value(type_param)
+        if localns is not None and name in localns:
+            return KnownValue(localns[name])
         if name in globals:
             return KnownValue(globals[name])
         elif hasattr(builtins, name):
@@ -389,7 +447,12 @@ class Context:
         evaluator: typing.Callable[[], Value],
         evaluate_type_params: typing.Callable[[], Sequence[TypeParam]],
     ) -> TypeAlias:
-        return TypeAlias(evaluator, evaluate_type_params)
+        cache_key = _type_alias_cache_key(key)
+        if cache_key not in self._type_alias_cache:
+            self._type_alias_cache[cache_key] = TypeAlias(
+                evaluator, evaluate_type_params
+            )
+        return self._type_alias_cache[cache_key]
 
 
 @dataclass
@@ -693,14 +756,14 @@ def _annotation_expr_from_ast(node: ast.AST, ctx: Context) -> AnnotationExpr:
 
 
 def _annotation_expr_from_runtime(val: object, ctx: Context) -> AnnotationExpr:
+    return ctx.evaluate_runtime_annotation(
+        val, lambda: _annotation_expr_from_runtime_inner(val, ctx), is_type=False
+    )
+
+
+def _annotation_expr_from_runtime_inner(val: object, ctx: Context) -> AnnotationExpr:
     if isinstance(val, str):
-        if (result := ctx.is_being_evaluted(val)) is not None:
-            return AnnotationExpr(ctx, result)
-        final_value = AnyValue(AnySource.inference)
-        with ctx.add_evaluation(val, val, "<unknown>", lambda: final_value):
-            final_expr = _eval_forward_ref(val, ctx)
-            final_value = final_expr.to_value(allow_qualifiers=True, allow_empty=True)
-        return final_expr
+        return _eval_forward_ref(val, ctx)
     elif is_typing_name(val, "Final"):
         return AnnotationExpr(ctx, None, [(Qualifier.Final, None)])
     elif is_typing_name(val, "ClassVar"):
@@ -717,21 +780,10 @@ def _annotation_expr_from_runtime(val: object, ctx: Context) -> AnnotationExpr:
     elif is_instance_of_typing_name(val, "_ForwardRef") or is_instance_of_typing_name(
         val, "ForwardRef"
     ):
-        if (result := ctx.is_being_evaluted(val)) is not None:
-            return AnnotationExpr(ctx, result)
-        final_value = AnyValue(AnySource.inference)
-        with ctx.add_evaluation(
-            val,
-            val.__forward_arg__,  # static analysis: ignore[undefined_attribute]
-            val.__forward_module__,  # static analysis: ignore[undefined_attribute]
-            lambda: final_value,
-        ):
-            # Forward refs may be defined in a different file and errors can be misattributed.
-            with ctx.suppress_errors():
-                # static analysis: ignore[undefined_attribute]
-                final_expr = _eval_forward_ref(val.__forward_arg__, ctx)
-                final_value = final_expr.to_value(allow_qualifiers=True)
-        return final_expr
+        # Forward refs may be defined in a different file and errors can be misattributed.
+        with ctx.suppress_errors():
+            # static analysis: ignore[undefined_attribute]
+            return _eval_forward_ref(val.__forward_arg__, ctx)
     elif isinstance(val, GenericAlias) and getattr(val, "__unpacked__", False):
         inner = _type_from_runtime(val, ctx)
         return AnnotationExpr(ctx, inner, qualifiers=[(Qualifier.Unpack, None)])
@@ -785,13 +837,16 @@ def _intersection_value_from_members(members: Sequence[Value]) -> IntersectionVa
 
 
 def _type_from_runtime(val: Any, ctx: Context) -> Value:
+    return ctx.evaluate_runtime_annotation(
+        val,
+        lambda: AnnotationExpr(ctx, _type_from_runtime_inner(val, ctx)),
+        is_type=True,
+    ).to_value()
+
+
+def _type_from_runtime_inner(val: Any, ctx: Context) -> Value:
     if isinstance(val, str):
-        if (result := ctx.is_being_evaluted(val)) is not None:
-            return result
-        final_value = AnyValue(AnySource.inference)
-        with ctx.add_evaluation(val, val, "<unknown>", lambda: final_value):
-            final_value = _eval_forward_ref(val, ctx).to_value()
-        return final_value
+        return _eval_forward_ref(val, ctx).to_value()
     elif is_instance_of_typing_name(val, "ParamSpecArgs"):
         origin = get_origin(val)
         if is_instance_of_typing_name(origin, "ParamSpec"):
@@ -814,49 +869,7 @@ def _type_from_runtime(val: Any, ctx: Context) -> Value:
     # Can't use is_typeddict() here because we still want to support
     # mypy_extensions.TypedDict
     elif is_instance_of_typing_name(val, "_TypedDictMeta"):
-        required_keys = getattr(val, "__required_keys__", None)
-        readonly_keys = getattr(val, "__readonly_keys__", None)
-        total = getattr(val, "__total__", True)
-        extra_keys = None
-        # Deprecated
-        if hasattr(val, "__extra_keys__"):
-            extra_keys = _annotation_expr_from_runtime(val.__extra_keys__, ctx)
-        # typing_extensions 4.12
-        # static analysis: ignore[value_always_true]
-        if isinstance(
-            val,
-            # static analysis: ignore[private_import]
-            typing_extensions._TypedDictMeta,
-            # static analysis: ignore[value_always_true]
-        ) and not hasattr(typing_extensions, "TypeForm"):
-            if hasattr(val, "__closed__") and val.__closed__:
-                extra_keys = _annotation_expr_from_runtime(val.__extra_items__, ctx)
-        else:
-            # Newer typing-extensions
-            if hasattr(val, "__closed__") and val.__closed__:
-                extra_keys = AnnotationExpr(ctx, NO_RETURN_VALUE)
-            elif hasattr(val, "__extra_items__") and not is_typing_name(
-                val.__extra_items__, "NoExtraItems"
-            ):
-                extra_keys = _annotation_expr_from_runtime(val.__extra_items__, ctx)
-        if extra_keys is None:
-            extra_keys_val = None
-            extra_readonly = False
-        else:
-            extra_keys_val, qualifiers = extra_keys.unqualify(
-                {Qualifier.ReadOnly}, qualifier_error_code=ErrorCode.invalid_qualifier
-            )
-            extra_readonly = Qualifier.ReadOnly in qualifiers
-        return TypedDictValue(
-            {
-                key: _get_typeddict_value(
-                    value, ctx, key, required_keys, total, readonly_keys
-                )
-                for key, value in val.__annotations__.items()
-            },
-            extra_keys=extra_keys_val,
-            extra_keys_readonly=extra_readonly,
-        )
+        return _typeddict_from_runtime(val, ctx)
     elif val is AsynqCallable:
         return CallableValue(Signature.make([ELLIPSIS_PARAM], is_asynq=True))
     elif val is Intersection:
@@ -871,7 +884,7 @@ def _type_from_runtime(val: Any, ctx: Context) -> Value:
         # Bare TypeForm is equivalent to TypeForm[Any].
         return TypeFormValue(AnyValue(AnySource.explicit))
     elif isinstance(val, type):
-        return _maybe_typed_value(val)
+        return _type_from_bare_runtime_class(val, ctx)
     elif val is None:
         return KnownValue(None)
     elif is_typing_name(val, "NoReturn") or is_typing_name(val, "Never"):
@@ -903,16 +916,9 @@ def _type_from_runtime(val: Any, ctx: Context) -> Value:
     elif is_instance_of_typing_name(val, "_ForwardRef") or is_instance_of_typing_name(
         val, "ForwardRef"
     ):
-        if (result := ctx.is_being_evaluted(val)) is not None:
-            return result
-        final_value = AnyValue(AnySource.inference)
-        with ctx.add_evaluation(
-            val, val.__forward_arg__, val.__forward_module__, lambda: final_value
-        ):
-            # Forward refs may be defined in a different file and errors can be misattributed.
-            with ctx.suppress_errors():
-                final_value = _eval_forward_ref(val.__forward_arg__, ctx).to_value()
-        return final_value
+        # Forward refs may be defined in a different file and errors can be misattributed.
+        with ctx.suppress_errors():
+            return _eval_forward_ref(val.__forward_arg__, ctx).to_value()
     elif is_instance_of_typing_name(val, "TypeAliasType"):
         alias_owner = _alias_owner_from_runtime_alias(val)
         type_params = tuple(
@@ -988,10 +994,13 @@ def make_type_param_from_value(
                 name = _extract_type_param_name_arg(value)
                 if name is None:
                     return None
+                variance = _extract_partial_type_param_variance(value, ctx)
+                if variance is None:
+                    return None
                 ps = typing.cast(
                     ParamSpecLike,
                     _synthetic_type_param_for_partial_call(
-                        value, name, lambda name: ParamSpec(name)
+                        value, name, typing_extensions.ParamSpec
                     ),
                 )
                 active_type_param = ctx.active_type_params.get_type_param(ps)
@@ -1003,23 +1012,37 @@ def make_type_param_from_value(
                 else:
                     default = _paramspec_default_from_value(default_val, ctx)
                 return ParamSpecParam(
-                    ps, owner=ctx.new_type_param_owner, default=default
+                    ps,
+                    owner=ctx.new_type_param_owner,
+                    default=default,
+                    variance=variance,
                 )
             elif is_typing_name(runtime_val.typ, "TypeVarTuple"):
-                name, default = _extract_common_type_param_args(value, ctx)
+                name = _extract_type_param_name_arg(value)
                 if name is None:
+                    return None
+                default_val = value.arguments.get("default", NO_ARG_SENTINEL)
+                if default_val is NO_ARG_SENTINEL:
+                    default = None
+                else:
+                    default = _typevartuple_default_from_value(default_val, ctx)
+                variance = _extract_partial_type_param_variance(value, ctx)
+                if variance is None:
                     return None
                 tvt = typing.cast(
                     TypeVarTupleLike,
                     _synthetic_type_param_for_partial_call(
-                        value, name, lambda name: typing_extensions.TypeVarTuple(name)
+                        value, name, typing_extensions.TypeVarTuple
                     ),
                 )
                 active_type_param = ctx.active_type_params.get_type_param(tvt)
                 if active_type_param is not None:
                     return active_type_param
                 return TypeVarTupleParam(
-                    tvt, owner=ctx.new_type_param_owner, default=default
+                    tvt,
+                    owner=ctx.new_type_param_owner,
+                    default=default,
+                    variance=variance,
                 )
     typevartuple_param = get_single_typevartuple_param(value)
     if typevartuple_param is not None:
@@ -1035,7 +1058,7 @@ def make_type_param_from_value(
 def _extract_boolean_arg(pcv: PartialCallValue, arg_name: str) -> bool | None:
     arg_val = pcv.arguments.get(arg_name, NO_ARG_SENTINEL)
     if arg_val is NO_ARG_SENTINEL:
-        return None
+        return False
     if isinstance(arg_val, KnownValue) and isinstance(arg_val.val, bool):
         return arg_val.val
     return None
@@ -1110,10 +1133,23 @@ def _type_param_default_from_value(
     if isinstance(typed, AnyValue) and typed.source is AnySource.error:
         ctx.show_error(
             f"Invalid type parameter default {value}",
-            error_code=ErrorCode.incompatible_argument,
+            error_code=ErrorCode.invalid_type_parameter_default,
             node=partial.node,
         )
+    elif has_invalid_typevar_default_kind(typed):
+        ctx.show_error(
+            "TypeVar default must be a type or TypeVar",
+            error_code=ErrorCode.invalid_type_parameter_default,
+            node=getattr(value, "node", partial.node),
+        )
+        return AnyValue(AnySource.error)
     return typed
+
+
+def has_invalid_typevar_default_kind(value: Value) -> bool:
+    return isinstance(
+        value, (InputSigValue, TypeVarTupleBindingValue, TypeVarTupleValue)
+    )
 
 
 def _value_contains_type_params(value: Value, ctx: Context) -> bool:
@@ -1127,23 +1163,52 @@ def _paramspec_default_from_value(value: Value, ctx: Context) -> Value:
     value = replace_known_sequence_value(value)
     if value == KnownValue(Ellipsis):
         return value
-    if isinstance(value, SequenceValue) and value.typ in (list, tuple):
+    if isinstance(value, SequenceValue) and value.typ is list:
         members = value.get_member_sequence()
         if members is None:
-            return value
+            return _invalid_paramspec_default(ctx)
         return SequenceValue(
             value.typ, [(False, type_from_value(member, ctx=ctx)) for member in members]
         )
-    return type_from_value(value, ctx=ctx)
+    typed = type_from_value(value, ctx=ctx, suppress_errors=True)
+    if isinstance(typed, InputSigValue) and isinstance(typed.input_sig, ParamSpecParam):
+        return typed
+    return _invalid_paramspec_default(ctx)
+
+
+def _invalid_paramspec_default(ctx: Context) -> AnyValue:
+    ctx.show_error(
+        "ParamSpec default must be a list of types, ellipsis, or ParamSpec",
+        error_code=ErrorCode.invalid_type_parameter_default,
+        node=ctx.get_error_node(),
+    )
+    return AnyValue(AnySource.error)
+
+
+def _typevartuple_default_from_value(value: Value, ctx: Context) -> Value:
+    expr = _annotation_expr_from_value(value, ctx)
+    unpacked, qualifiers = expr.unqualify({Qualifier.Unpack})
+    members = _unpack_value(unpacked) if Qualifier.Unpack in qualifiers else None
+    if members is None:
+        ctx.show_error(
+            "TypeVarTuple default must be an unpacked tuple or TypeVarTuple",
+            error_code=ErrorCode.invalid_type_parameter_default,
+            node=ctx.get_error_node(),
+        )
+        return AnyValue(AnySource.error)
+    return TypeVarTupleBindingValue(tuple(members))
 
 
 def _show_type_param_call_error(
-    ctx: Context, message: str, *, value: PartialCallValue, node: ast.AST | None = None
+    ctx: Context,
+    message: str,
+    *,
+    value: PartialCallValue,
+    node: ast.AST | None = None,
+    error_code: Error = ErrorCode.incompatible_call,
 ) -> None:
     ctx.show_error(
-        message,
-        error_code=ErrorCode.incompatible_call,
-        node=node if node is not None else value.node,
+        message, error_code=error_code, node=node if node is not None else value.node
     )
 
 
@@ -1184,6 +1249,7 @@ def _validate_partial_typevar_defaults(
             "TypeVar default must be assignable to its bound",
             value=value,
             node=ctx.get_error_node(),
+            error_code=ErrorCode.invalid_type_parameter_default,
         )
         return
     if not type_param.constraints:
@@ -1208,6 +1274,7 @@ def _validate_partial_typevar_defaults(
         "TypeVar default must be one of its constraints",
         value=value,
         node=ctx.get_error_node(),
+        error_code=ErrorCode.invalid_type_parameter_default,
     )
 
 
@@ -1217,22 +1284,15 @@ def _make_typevar_param_from_partial_call(
     name, default = _extract_common_type_param_args(value, ctx)
     if name is None:
         return None
-    infer_variance = _extract_boolean_arg(value, "infer_variance")
-    covariant = _extract_boolean_arg(value, "covariant")
-    contravariant = _extract_boolean_arg(value, "contravariant")
-    if covariant is None or contravariant is None:
+    variance = _extract_partial_type_param_variance(value, ctx)
+    if variance is None:
         return None
     tv = typing.cast(
         TypeVarType,
         _synthetic_type_param_for_partial_call(
             value,
             name,
-            lambda name: _make_synthetic_partial_typevar(
-                name,
-                covariant=covariant,
-                contravariant=contravariant,
-                infer_variance=bool(infer_variance),
-            ),
+            lambda name: _make_synthetic_partial_typevar(name, variance=variance),
         ),
     )
     active_type_param = ctx.active_type_params.get_type_param(tv)
@@ -1261,29 +1321,6 @@ def _make_typevar_param_from_partial_call(
         _show_type_param_call_error(
             ctx, "TypeVar cannot have both bound and constraints", value=value
         )
-    if infer_variance and (covariant or contravariant):
-        _show_type_param_call_error(
-            ctx,
-            "TypeVar cannot combine infer_variance with explicit variance",
-            value=value,
-            node=ctx.get_error_node(),
-        )
-    if covariant and contravariant:
-        _show_type_param_call_error(
-            ctx,
-            "Bivariant types are not supported",
-            value=value,
-            node=ctx.get_error_node(),
-        )
-    match (infer_variance, covariant, contravariant):
-        case (True, _, _):
-            variance = Variance.INFERRED
-        case (_, True, _):
-            variance = Variance.COVARIANT
-        case (_, _, True):
-            variance = Variance.CONTRAVARIANT
-        case _:
-            variance = Variance.INVARIANT
     type_param = TypeVarParam(
         tv,
         owner=ctx.new_type_param_owner,
@@ -1296,6 +1333,39 @@ def _make_typevar_param_from_partial_call(
     return type_param
 
 
+def _extract_partial_type_param_variance(
+    value: PartialCallValue, ctx: Context
+) -> Variance | None:
+    infer_variance = _extract_boolean_arg(value, "infer_variance")
+    covariant = _extract_boolean_arg(value, "covariant")
+    contravariant = _extract_boolean_arg(value, "contravariant")
+    if infer_variance is None or covariant is None or contravariant is None:
+        return None
+    if infer_variance and (covariant or contravariant):
+        _show_type_param_call_error(
+            ctx,
+            "Type parameter cannot combine infer_variance with explicit variance",
+            value=value,
+            node=ctx.get_error_node(),
+        )
+    if covariant and contravariant:
+        _show_type_param_call_error(
+            ctx,
+            "Bivariant types are not supported",
+            value=value,
+            node=ctx.get_error_node(),
+        )
+    if infer_variance:
+        variance = Variance.INFERRED
+    elif covariant:
+        variance = Variance.COVARIANT
+    elif contravariant:
+        variance = Variance.CONTRAVARIANT
+    else:
+        variance = Variance.INVARIANT
+    return variance
+
+
 def _make_partial_type_param_call(
     *, callee: Value, runtime_value: Value, arguments: dict[str, Value], node: ast.AST
 ) -> PartialCallValue:
@@ -1304,22 +1374,19 @@ def _make_partial_type_param_call(
     )
 
 
-def _make_synthetic_partial_typevar(
-    name: str, *, covariant: bool, contravariant: bool, infer_variance: bool
-) -> TypeVarType:
+def _make_synthetic_partial_typevar(name: str, *, variance: Variance) -> TypeVarType:
     try:
-        if infer_variance:
+        if variance is Variance.INFERRED:
             return typing.cast(
-                TypeVarType,
-                typing_extensions.TypeVar(
-                    name,
-                    covariant=covariant,
-                    contravariant=contravariant,
-                    infer_variance=True,
-                ),
+                TypeVarType, typing_extensions.TypeVar(name, infer_variance=True)
             )
         return typing.cast(
-            TypeVarType, TypeVar(name, covariant=covariant, contravariant=contravariant)
+            TypeVarType,
+            TypeVar(
+                name,
+                covariant=variance is Variance.COVARIANT,
+                contravariant=variance is Variance.CONTRAVARIANT,
+            ),
         )
     except Exception:
         return typing.cast(TypeVarType, TypeVar(name))
@@ -1378,6 +1445,10 @@ def make_type_param(
         default = _type_param_component_from_runtime(runtime_default, ctx)
     else:
         default = None
+    if is_instance_of_typing_name(tv, "TypeVarTuple"):
+        return TypeVarTupleParam(
+            tv, owner=owner, default=default, variance=get_type_param_variance(tv)
+        )
     if isinstance(tv, (TypeVar, typing_extensions.TypeVar)):
         if getattr(tv, "__bound__", None) is not None:
             bound = _type_from_runtime(tv.__bound__, ctx)
@@ -1395,12 +1466,12 @@ def make_type_param(
             bound=bound,
             constraints=constraints,
             default=default,
-            variance=get_typevar_variance(tv),
+            variance=get_type_param_variance(tv),
         )
     if is_instance_of_typing_name(tv, "ParamSpec"):
-        return ParamSpecParam(tv, owner=owner, default=default)
-    if is_instance_of_typing_name(tv, "TypeVarTuple"):
-        return TypeVarTupleParam(tv, owner=owner, default=default)
+        return ParamSpecParam(
+            tv, owner=owner, default=default, variance=get_type_param_variance(tv)
+        )
     raise TypeError(f"Unsupported type parameter: {tv!r}")
 
 
@@ -1581,19 +1652,29 @@ def _is_paramspec_component_annotation(value: Value) -> bool:
 def has_invalid_paramspec_usage(
     value: Value, can_assign_ctx: CanAssignContext | None
 ) -> bool:
+    return _has_invalid_paramspec_usage(value, can_assign_ctx, set())
+
+
+def _has_invalid_paramspec_usage(
+    value: Value, can_assign_ctx: CanAssignContext | None, seen: set[int]
+) -> bool:
+    if id(value) in seen:
+        return False
+    seen.add(id(value))
     if _is_paramspec_annotation(value):
         return True
     if _is_paramspec_component_annotation(value):
         return True
     if isinstance(value, AnnotatedValue):
-        return has_invalid_paramspec_usage(value.value, can_assign_ctx)
+        return _has_invalid_paramspec_usage(value.value, can_assign_ctx, seen)
     if isinstance(value, MultiValuedValue):
         return any(
-            has_invalid_paramspec_usage(subval, can_assign_ctx) for subval in value.vals
+            _has_invalid_paramspec_usage(subval, can_assign_ctx, seen)
+            for subval in value.vals
         )
     if isinstance(value, SequenceValue):
         return any(
-            has_invalid_paramspec_usage(member, can_assign_ctx)
+            _has_invalid_paramspec_usage(member, can_assign_ctx, seen)
             for _is_many, member in value.members
         )
     if isinstance(value, TypeAliasValue):
@@ -1603,25 +1684,25 @@ def has_invalid_paramspec_usage(
                 if _is_paramspec_annotation(type_arg):
                     if not isinstance(type_param, ParamSpecParam):
                         return True
-                elif has_invalid_paramspec_usage(type_arg, can_assign_ctx):
+                elif _has_invalid_paramspec_usage(type_arg, can_assign_ctx, seen):
                     return True
             return False
         return any(
-            has_invalid_paramspec_usage(type_arg, can_assign_ctx)
+            _has_invalid_paramspec_usage(type_arg, can_assign_ctx, seen)
             for type_arg in value.type_arguments
         )
     if isinstance(value, CallableValue):
         signature = value.signature
         if not isinstance(signature, Signature):
             return False
-        if has_invalid_paramspec_usage(signature.return_value, can_assign_ctx):
+        if _has_invalid_paramspec_usage(signature.return_value, can_assign_ctx, seen):
             return True
         for param in signature.parameters.values():
             annotation = param.annotation
             if _is_paramspec_annotation(annotation):
                 if param.kind is not ParameterKind.PARAM_SPEC:
                     return True
-            elif has_invalid_paramspec_usage(annotation, can_assign_ctx):
+            elif _has_invalid_paramspec_usage(annotation, can_assign_ctx, seen):
                 return True
         return False
     if isinstance(value, GenericValue):
@@ -1634,7 +1715,7 @@ def has_invalid_paramspec_usage(
                     type_params[i], ParamSpecParam
                 ):
                     return True
-            elif has_invalid_paramspec_usage(arg, can_assign_ctx):
+            elif _has_invalid_paramspec_usage(arg, can_assign_ctx, seen):
                 return True
         return False
     return False
@@ -1713,6 +1794,61 @@ def _type_from_value_type_alias_arg(
     return _type_from_alias_argument_value(arg, ctx)
 
 
+def type_generic_args_from_members(
+    type_params: Sequence[TypeParam], members: Sequence[Value], ctx: Context
+) -> list[Value]:
+    if len(type_params) == len(members) and all(
+        not isinstance(type_param, TypeVarTupleParam)
+        or _is_unpack_annotation_member(member)
+        for type_param, member in zip(type_params, members)
+    ):
+        return [
+            _type_from_value_type_alias_arg(member, type_param, ctx)
+            for type_param, member in zip(type_params, members)
+        ]
+    members_for_matching = members
+    members_are_typed = False
+    if len(members) < len(type_params) and not any(
+        isinstance(type_param, TypeVarTupleParam) for type_param in type_params
+    ):
+        members_for_matching = [
+            _type_from_value_type_alias_arg(member, type_param, ctx)
+            for type_param, member in zip(type_params, members)
+        ]
+        members_are_typed = True
+    matched = match_typevar_arguments(
+        type_params,
+        members_for_matching,
+        argument_matches_type_param=lambda type_param, argument: (
+            _argument_can_specialize_type_param(type_param, argument, ctx)
+        ),
+    )
+    if matched is None:
+        return [_type_from_value(member, ctx) for member in members]
+    if members_are_typed:
+        return [argument for _, argument in matched]
+    typed_members: list[Value] = []
+    for type_param, argument in matched:
+        if isinstance(type_param, TypeVarTupleParam):
+            if not isinstance(argument, TypeVarTupleBindingValue):
+                argument = TypeVarTupleBindingValue(
+                    typevartuple_value_to_members(argument)
+                )
+            typed_members.append(
+                TypeVarTupleBindingValue(
+                    tuple(
+                        (is_many, _type_from_alias_argument_value(member, ctx))
+                        for is_many, member in argument.binding
+                    )
+                )
+            )
+        else:
+            typed_members.append(
+                _type_from_value_type_alias_arg(argument, type_param, ctx)
+            )
+    return typed_members
+
+
 def _type_from_alias_argument_value(arg: Value, ctx: Context) -> Value:
     if type(arg) is TypedValue:
         return arg
@@ -1757,9 +1893,11 @@ def _normalize_paramspec_generic_arg_in_context(
     if isinstance(arg, InputSigValue):
         return arg
     if isinstance(arg, SequenceValue) and arg.typ in (list, tuple):
-        return arg
+        return coerce_paramspec_specialization_to_input_sig(arg)
     if arg == KnownValue(Ellipsis):
-        return AnyValue(AnySource.ellipsis_callable)
+        return coerce_paramspec_specialization_to_input_sig(
+            AnyValue(AnySource.ellipsis_callable)
+        )
     if isinstance(arg, AnyValue):
         return arg
     type_param = make_type_param_from_value(arg, ctx=ctx)
@@ -1770,12 +1908,41 @@ def _normalize_paramspec_generic_arg_in_context(
         assert isinstance(type_param, ParamSpecParam)
         return InputSigValue(type_param)
     if allow_flat_form:
-        return SequenceValue(tuple, [(False, arg)])
+        return coerce_paramspec_specialization_to_input_sig(
+            SequenceValue(tuple, [(False, arg)])
+        )
     ctx.show_error(
         "ParamSpec specialization must use list form, Concatenate[..., P], P, or ...",
         error_code=ErrorCode.invalid_annotation,
     )
     return AnyValue(AnySource.error)
+
+
+def _argument_can_specialize_type_param(
+    type_param: TypeParam, argument: Value, ctx: Context
+) -> bool:
+    if not isinstance(type_param, ParamSpecParam):
+        return True
+    if isinstance(argument, KnownValue):
+        argument = replace_known_sequence_value(argument)
+    if isinstance(argument, (InputSigValue, AnyValue)):
+        return True
+    if isinstance(argument, SequenceValue) and argument.typ in (list, tuple):
+        return True
+    if argument == KnownValue(Ellipsis):
+        return True
+    if (
+        isinstance(argument, PartialValue)
+        and argument.operation is PartialValueOperation.SUBSCRIPT
+        and isinstance(argument.root, KnownValue)
+        and is_typing_name(argument.root.val, "Concatenate")
+    ):
+        return True
+    if isinstance(argument, KnownValue) and is_typing_name(
+        get_origin(argument.val), "Concatenate"
+    ):
+        return True
+    return isinstance(make_type_param_from_value(argument, ctx=ctx), ParamSpecParam)
 
 
 def normalize_paramspec_generic_args_in_context(
@@ -1788,7 +1955,11 @@ def normalize_paramspec_generic_args_in_context(
                     args[0], allow_flat_form=True, ctx=ctx
                 )
             ]
-        return [SequenceValue(tuple, [(False, arg) for arg in args])]
+        return [
+            coerce_paramspec_specialization_to_input_sig(
+                SequenceValue(tuple, [(False, arg) for arg in args])
+            )
+        ]
     if len(type_params) == len(args):
         return [
             (
@@ -1846,8 +2017,32 @@ def _canonicalize_generic_args_for_value(args: Sequence[Value]) -> list[Value]:
     return canonical_args
 
 
+def _canonicalize_generic_args_for_type_params(
+    type_params: Sequence[TypeParam], args: Sequence[Value], ctx: Context
+) -> list[Value]:
+    matched = match_typevar_arguments(
+        type_params,
+        args,
+        argument_matches_type_param=lambda type_param, argument: (
+            _argument_can_specialize_type_param(type_param, argument, ctx)
+        ),
+    )
+    if matched is None:
+        return normalize_paramspec_generic_args(type_params, args, ctx)
+    return [
+        (
+            _normalize_paramspec_generic_arg_in_context(
+                argument, allow_flat_form=False, ctx=ctx
+            )
+            if isinstance(type_param, ParamSpecParam)
+            else argument
+        )
+        for type_param, argument in matched
+    ]
+
+
 def _normalize_generic_unpack_members(
-    members: Sequence[Value], ctx: Context
+    members: Sequence[Value], ctx: Context, *, convert_plain_members: bool = True
 ) -> list[tuple[bool, Value]] | None:
     normalized_members: list[tuple[bool, Value]] = []
     saw_unpack = False
@@ -1883,7 +2078,9 @@ def _normalize_generic_unpack_members(
                     (is_many, _type_from_alias_argument_value(unpacked_member, ctx))
                 )
             continue
-        normalized_members.append((False, _type_from_value(member, ctx)))
+        normalized_members.append(
+            (False, _type_from_value(member, ctx) if convert_plain_members else member)
+        )
     if not saw_unpack:
         return None
     return normalized_members
@@ -1894,10 +2091,10 @@ def _pack_typevartuple_args_from_unpack_members(
 ) -> list[Value] | None:
     if not any(_is_unpack_annotation_member(member) for member in members):
         return None
-    normalized_members = _normalize_generic_unpack_members(members, ctx)
-    if normalized_members is None or not any(
-        is_many for is_many, _ in normalized_members
-    ):
+    normalized_members = _normalize_generic_unpack_members(
+        members, ctx, convert_plain_members=False
+    )
+    if normalized_members is None:
         return None
     if (
         len(normalized_members) == 1
@@ -1944,16 +2141,29 @@ def _pack_typevartuple_args_from_unpack_members(
     packed: list[Value] = []
     for i in range(len(type_params)):
         if i < variadic_index:
-            packed.append(prefix_members[i][1])
+            packed.append(
+                _type_from_value_type_alias_arg(
+                    prefix_members[i][1], type_params[i], ctx
+                )
+            )
         elif i == variadic_index:
             packed.append(
                 TypeVarTupleBindingValue(
-                    tuple(normalized_members[variadic_index:variadic_end])
+                    tuple(
+                        (is_many, _type_from_alias_argument_value(member, ctx))
+                        for is_many, member in normalized_members[
+                            variadic_index:variadic_end
+                        ]
+                    )
                 )
             )
         else:
             suffix_index = i - variadic_index - 1
-            packed.append(suffix_members[suffix_index][1])
+            packed.append(
+                _type_from_value_type_alias_arg(
+                    suffix_members[suffix_index][1], type_params[i], ctx
+                )
+            )
     return packed
 
 
@@ -2044,8 +2254,7 @@ def _validate_type_alias_arg_values(
     )
     if matched_args is None:
         ctx.show_error(
-            f"Expected {len(type_params)} type arguments for type alias,"
-            f" got {len(args_vals)}",
+            f"Expected {len(type_params)} type arguments for type alias, got {len(args_vals)}",
             error_code=ErrorCode.invalid_specialization,
             node=node,
         )
@@ -2289,6 +2498,52 @@ def _args_from_concatenate(concatenate: Any, ctx: Context) -> Sequence[SigParame
     return params
 
 
+def _typeddict_from_runtime(val: Any, ctx: Context) -> TypedDictValue:
+    required_keys = getattr(val, "__required_keys__", None)
+    readonly_keys = getattr(val, "__readonly_keys__", None)
+    total = getattr(val, "__total__", True)
+    extra_keys = None
+    # Deprecated
+    if hasattr(val, "__extra_keys__"):
+        extra_keys = _annotation_expr_from_runtime(val.__extra_keys__, ctx)
+    # typing_extensions 4.12
+    # static analysis: ignore[value_always_true]
+    if isinstance(
+        val,
+        # static analysis: ignore[private_import]
+        typing_extensions._TypedDictMeta,
+        # static analysis: ignore[value_always_true]
+    ) and not hasattr(typing_extensions, "TypeForm"):
+        if hasattr(val, "__closed__") and val.__closed__:
+            extra_keys = _annotation_expr_from_runtime(val.__extra_items__, ctx)
+    else:
+        # Newer typing-extensions
+        if hasattr(val, "__closed__") and val.__closed__:
+            extra_keys = AnnotationExpr(ctx, NO_RETURN_VALUE)
+        elif hasattr(val, "__extra_items__") and not is_typing_name(
+            val.__extra_items__, "NoExtraItems"
+        ):
+            extra_keys = _annotation_expr_from_runtime(val.__extra_items__, ctx)
+    if extra_keys is None:
+        extra_keys_val = None
+        extra_readonly = False
+    else:
+        extra_keys_val, qualifiers = extra_keys.unqualify(
+            {Qualifier.ReadOnly}, qualifier_error_code=ErrorCode.invalid_qualifier
+        )
+        extra_readonly = Qualifier.ReadOnly in qualifiers
+    return TypedDictValue(
+        {
+            key: _get_typeddict_value(
+                value, ctx, key, required_keys, total, readonly_keys
+            )
+            for key, value in val.__annotations__.items()
+        },
+        extra_keys=extra_keys_val,
+        extra_keys_readonly=extra_readonly,
+    )
+
+
 def _get_typeddict_value(
     value: Value,
     ctx: Context,
@@ -2335,7 +2590,8 @@ def _eval_forward_ref(val: str, ctx: Context) -> AnnotationExpr:
     node = ctx.get_error_node()
     if node is not None and hasattr(node, "lineno") and node.lineno > 1:
         ast.increment_lineno(tree, node.lineno - 1)
-    return _annotation_expr_from_ast(tree.body, ctx)
+    with override(ctx, "in_string_annotation", True):
+        return _annotation_expr_from_ast(tree.body, ctx)
 
 
 def _annotation_expr_from_value(value: Value, ctx: Context) -> AnnotationExpr:
@@ -2368,6 +2624,15 @@ def _type_from_value(value: Value, ctx: Context) -> Value:
     elif isinstance(value, TypedDictValue):
         return value
     elif isinstance(value, SyntheticClassObjectValue):
+        if type(value.class_type) is TypedValue:
+            return _type_from_bare_class(
+                value.class_type.typ,
+                (
+                    ctx.can_assign_ctx.get_type_parameters(value.class_type.typ)
+                    if ctx.can_assign_ctx is not None
+                    else ()
+                ),
+            )
         return value.class_type
     elif isinstance(value, (TypeVarValue, TypeVarTupleValue, TypeAliasValue)):
         return value
@@ -2588,7 +2853,7 @@ def _type_from_subscripted_value(
                         evaluator=lambda root=root: root,
                         evaluate_type_params=lambda generic_type_params=tuple(
                             root_type_params
-                        ): generic_type_params,
+                        ): (generic_type_params),
                     )
                     return TypeAliasValue(
                         "<generic_alias>", "typing", alias, tuple(typed_members)
@@ -2643,7 +2908,10 @@ def _type_from_subscripted_value(
             and isinstance(typed_dict_type_params[0], TypeVarTupleParam)
         ):
             typed_members = [TypeVarTupleBindingValue(())]
-        elif len(typed_dict_type_params) == len(members):
+        elif len(typed_dict_type_params) == len(members) and not any(
+            isinstance(type_param, TypeVarTupleParam)
+            for type_param in typed_dict_type_params
+        ):
             typed_members = [
                 _type_from_value_type_alias_arg(elt, type_param, ctx)
                 for elt, type_param in zip(members, typed_dict_type_params)
@@ -2653,7 +2921,9 @@ def _type_from_subscripted_value(
                 root.class_key, typed_dict_type_params, members, ctx
             ):
                 return AnyValue(AnySource.error)
-            typed_members = [_type_from_value(elt, ctx) for elt in members]
+            typed_members = type_generic_args_from_members(
+                typed_dict_type_params, members, ctx
+            )
         typed_members = normalize_paramspec_generic_args(
             typed_dict_type_params, typed_members, ctx
         )
@@ -2683,7 +2953,10 @@ def _type_from_subscripted_value(
             and isinstance(synthetic_type_params[0], TypeVarTupleParam)
         ):
             typed_members = [TypeVarTupleBindingValue(())]
-        elif len(synthetic_type_params) == len(members):
+        elif len(synthetic_type_params) == len(members) and not any(
+            isinstance(type_param, TypeVarTupleParam)
+            for type_param in synthetic_type_params
+        ):
             typed_members = [
                 _type_from_value_type_alias_arg(elt, type_param, ctx)
                 for elt, type_param in zip(members, synthetic_type_params)
@@ -2693,12 +2966,14 @@ def _type_from_subscripted_value(
                 synthetic_typ, synthetic_type_params, members, ctx
             ):
                 return AnyValue(AnySource.error)
-            typed_members = [_type_from_value(elt, ctx) for elt in members]
-        typed_members = normalize_paramspec_generic_args(
-            synthetic_type_params, typed_members, ctx
-        )
+            typed_members = type_generic_args_from_members(
+                synthetic_type_params, members, ctx
+            )
         return GenericValue(
-            synthetic_typ, _canonicalize_generic_args_for_value(typed_members)
+            synthetic_typ,
+            _canonicalize_generic_args_for_type_params(
+                synthetic_type_params, typed_members, ctx
+            ),
         )
 
     if isinstance(root, TypedValue) and isinstance(root.typ, ClassOwner):
@@ -2719,7 +2994,10 @@ def _type_from_subscripted_value(
             and isinstance(synthetic_type_params_for_str[0], TypeVarTupleParam)
         ):
             typed_members = [TypeVarTupleBindingValue(())]
-        elif len(synthetic_type_params_for_str) == len(members):
+        elif len(synthetic_type_params_for_str) == len(members) and not any(
+            isinstance(type_param, TypeVarTupleParam)
+            for type_param in synthetic_type_params_for_str
+        ):
             typed_members = [
                 _type_from_value_type_alias_arg(elt, type_param, ctx)
                 for elt, type_param in zip(members, synthetic_type_params_for_str)
@@ -2729,12 +3007,14 @@ def _type_from_subscripted_value(
                 synthetic_typ, synthetic_type_params_for_str, members, ctx
             ):
                 return AnyValue(AnySource.error)
-            typed_members = [_type_from_value(elt, ctx) for elt in members]
-        typed_members = normalize_paramspec_generic_args(
-            synthetic_type_params_for_str, typed_members, ctx
-        )
+            typed_members = type_generic_args_from_members(
+                synthetic_type_params_for_str, members, ctx
+            )
         return GenericValue(
-            synthetic_typ, _canonicalize_generic_args_for_value(typed_members)
+            synthetic_typ,
+            _canonicalize_generic_args_for_type_params(
+                synthetic_type_params_for_str, typed_members, ctx
+            ),
         )
     if isinstance(root, TypeAliasValue):
         return specialize_type_alias_value(root, members, ctx)
@@ -2906,7 +3186,9 @@ def _type_from_subscripted_value(
             and isinstance(type_params[0], TypeVarTupleParam)
         ):
             typed_members = [TypeVarTupleBindingValue(())]
-        elif len(type_params) == len(members):
+        elif len(type_params) == len(members) and not any(
+            isinstance(type_param, TypeVarTupleParam) for type_param in type_params
+        ):
             typed_members = [
                 _type_from_value_type_alias_arg(elt, type_param, ctx)
                 for elt, type_param in zip(members, type_params)
@@ -2916,11 +3198,11 @@ def _type_from_subscripted_value(
                 root, type_params, members, ctx
             ):
                 return AnyValue(AnySource.error)
-            typed_members = [_type_from_value(elt, ctx) for elt in members]
-        typed_members = normalize_paramspec_generic_args(
-            type_params, typed_members, ctx
+            typed_members = type_generic_args_from_members(type_params, members, ctx)
+        return GenericValue(
+            root,
+            _canonicalize_generic_args_for_type_params(type_params, typed_members, ctx),
         )
-        return GenericValue(root, _canonicalize_generic_args_for_value(typed_members))
     elif is_typing_name(root, "ClassVar"):
         ctx.show_error("ClassVar[] used in unsupported context")
         return AnyValue(AnySource.error)
@@ -2988,18 +3270,18 @@ def specialize_type_alias_value(
 ) -> TypeAliasValue:
     type_params = tuple(root.alias.get_type_params())
     type_arguments_are_packed = False
-    if any(_is_unpack_annotation_member(member) for member in members):
+    saw_unpack = any(_is_unpack_annotation_member(member) for member in members)
+    packed_variadic_members = _pack_typevartuple_args_from_unpack_members(
+        type_params, members, ctx
+    )
+    if saw_unpack and packed_variadic_members is None:
         normalized_unpack_members = _normalize_generic_unpack_members(members, ctx)
     else:
         normalized_unpack_members = None
-    saw_unpack = normalized_unpack_members is not None
     has_unbounded_unpack = (
         saw_unpack
         and normalized_unpack_members is not None
         and any(is_many for is_many, _ in normalized_unpack_members)
-    )
-    packed_variadic_members = _pack_typevartuple_args_from_unpack_members(
-        type_params, members, ctx
     )
     if packed_variadic_members is not None:
         args_vals = packed_variadic_members
@@ -3132,7 +3414,11 @@ class DefaultContext(Context):
         if self.visitor is not None:
             if self.should_allow_undefined_names:
                 val, defining_scope, _ = self.visitor.scopes.get_with_scope(
-                    node.id, None, self.visitor.state, can_assign_ctx=self.visitor
+                    node.id,
+                    None,
+                    self.visitor.state,
+                    can_assign_ctx=self.visitor,
+                    from_annotation=True,
                 )
                 if val is UNINITIALIZED_VALUE:
                     if self.visitor._is_collecting():
@@ -3152,6 +3438,7 @@ class DefaultContext(Context):
                 return val
             val, _ = self.visitor.resolve_name(
                 node,
+                from_annotation=self.in_string_annotation,
                 error_node=node if self.use_name_node_for_error else self.node,
                 suppress_errors=(
                     self.should_suppress_errors or self.should_allow_undefined_names
@@ -3253,7 +3540,11 @@ class RuntimeAnnotationsContext(Context):
                 node, error_node=self.node, suppress_errors=self.should_suppress_errors
             )
         else:
-            value = self.get_name_from_globals(node.id, globals_dict)
+            value = self.get_name_from_globals(
+                node.id,
+                globals_dict,
+                localns=vars(self.owner) if isinstance(self.owner, type) else None,
+            )
         if _is_self_annotation_value(value):
             self.maybe_show_invalid_self_annotation()
         return value
@@ -3465,17 +3756,16 @@ class _Visitor(ast.NodeVisitor):
                     "ParamSpec name must be a literal", node=node.args[0]
                 )
                 return AnyValue(AnySource.error)
-            default = NO_ARG_SENTINEL
-            for name, kwarg_value in kwarg_values:
-                if name == "default":
-                    default = kwarg_value
-                    continue
-                self.ctx.show_error(f"Unrecognized ParamSpec kwarg {name}", node=node)
+            arguments = _parse_variadic_type_param_call_kwargs(
+                kwarg_values, "ParamSpec", self.ctx, node
+            )
+            if arguments is None:
                 return AnyValue(AnySource.error)
+            arguments["name"] = name_val
             partial = _make_partial_type_param_call(
                 callee=func,
                 runtime_value=TypedValue(func.val),
-                arguments={"name": name_val, "default": default},
+                arguments=arguments,
                 node=node,
             )
             make_type_param_from_value(partial, ctx=self.ctx)
@@ -3494,19 +3784,16 @@ class _Visitor(ast.NodeVisitor):
                     "TypeVarTuple name must be a literal", node=node.args[0]
                 )
                 return AnyValue(AnySource.error)
-            default = NO_ARG_SENTINEL
-            for name, kwarg_value in kwarg_values:
-                if name == "default":
-                    default = kwarg_value
-                    continue
-                self.ctx.show_error(
-                    f"Unrecognized TypeVarTuple kwarg {name}", node=node
-                )
+            arguments = _parse_variadic_type_param_call_kwargs(
+                kwarg_values, "TypeVarTuple", self.ctx, node
+            )
+            if arguments is None:
                 return AnyValue(AnySource.error)
+            arguments["name"] = name_val
             partial = _make_partial_type_param_call(
                 callee=func,
                 runtime_value=TypedValue(func.val),
-                arguments={"name": name_val, "default": default},
+                arguments=arguments,
                 node=node,
             )
             make_type_param_from_value(partial, ctx=self.ctx)
@@ -3524,6 +3811,32 @@ class _Visitor(ast.NodeVisitor):
                 return AnyValue(AnySource.inference)
             return TypedValue(func.val)
         raise _UnsupportedAnnotationExpression
+
+
+def _parse_variadic_type_param_call_kwargs(
+    kwarg_values: Sequence[tuple[str | None, Value]],
+    kind: str,
+    ctx: Context,
+    node: ast.Call,
+) -> dict[str, Value] | None:
+    arguments: dict[str, Value] = {
+        "default": NO_ARG_SENTINEL,
+        "covariant": KnownValue(False),
+        "contravariant": KnownValue(False),
+        "infer_variance": KnownValue(False),
+    }
+    for name, value in kwarg_values:
+        if name == "default":
+            arguments[name] = value
+        elif name in {"covariant", "contravariant", "infer_variance"}:
+            if not isinstance(value, KnownValue) or not isinstance(value.val, bool):
+                ctx.show_error(f"{kind} kwarg {name} must be a bool literal", node=node)
+                return None
+            arguments[name] = value
+        else:
+            ctx.show_error(f"Unrecognized {kind} kwarg {name}", node=node)
+            return None
+    return arguments
 
 
 def _is_tuple(typ: object) -> bool:
@@ -3614,9 +3927,7 @@ def _value_of_origin_args(
             exprs = [_annotation_expr_from_runtime(arg, ctx) for arg in args]
             return _make_sequence_value(tuple, exprs, ctx)
     elif is_union(origin):
-        vals = [_type_from_runtime(arg, ctx) for arg in args]
-        assert all(isinstance(val, Value) for val in vals), args
-        return unite_values(*vals)
+        return unite_values(*[_type_from_runtime(arg, ctx) for arg in args])
     elif origin is Callable or is_typing_name(origin, "Callable"):
         if len(args) == 0:
             return CallableValue(ANY_SIGNATURE)
@@ -3742,6 +4053,24 @@ def _maybe_typed_value(val: ClassKey) -> Value:
     elif val is complex:
         return TypedValue(complex) | TypedValue(float) | TypedValue(int)
     return TypedValue(val)
+
+
+def _type_from_bare_runtime_class(val: type, ctx: Context) -> Value:
+    return _type_from_bare_class(
+        val, _get_generic_type_parameters_for_annotation(val, ctx)
+    )
+
+
+def _type_from_bare_class(typ: ClassKey, type_params: Sequence[TypeParam]) -> Value:
+    if not type_params or not any(param.default is not None for param in type_params):
+        return _maybe_typed_value(typ)
+    substitutions = typevar_map_from_type_param_defaults(type_params)
+    args = []
+    for param in type_params:
+        arg = substitutions.get_value(param)
+        assert arg is not None
+        args.append(arg)
+    return GenericValue(typ, _canonicalize_generic_args_for_value(args))
 
 
 def _make_sequence_value(
