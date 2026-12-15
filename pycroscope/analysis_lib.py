@@ -14,6 +14,9 @@ import textwrap
 import types
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from importlib.abc import Loader
+from importlib.machinery import ModuleSpec
+from importlib.util import module_from_spec
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -97,7 +100,7 @@ def get_line_range_for_node(node: ast.stmt | ast.expr, lines: list[str]) -> list
 
 
 @dataclass
-class _FakeLoader:
+class _FakeLoader(Loader):
     source: str
 
     def get_source(self, name: object) -> str:
@@ -118,11 +121,10 @@ def make_module(
     _counter += 1
     module_name = f"@testmod{_counter}"
     filename = f"{token}.py"
-    mod = types.ModuleType(module_name)
+    spec = ModuleSpec(module_name, _FakeLoader(code_str), origin=filename)
+    mod = module_from_spec(spec)
     scope = mod.__dict__
-    scope["__name__"] = module_name
     scope["__file__"] = filename
-    scope["__loader__"] = _FakeLoader(code_str)
 
     # This allows linecache later to retrieve source code
     # from this module, which helps the type evaluator.
