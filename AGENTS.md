@@ -66,8 +66,8 @@
 
 ## Coverage
 
-- To reproduce the CI coverage run locally, use Python 3.14 and `pytest-cov`, for example:
-  `UV_CACHE_DIR=/tmp/uv-cache uv run --locked --python 3.14 --extra tests --extra asynq --extra codemod --with pytest-cov pytest --cov=pycroscope --cov-report=term-missing --cov-report=json:coverage.json pycroscope`
+- To reproduce the CI coverage run locally, use Python 3.15 and `pytest-cov`, for example:
+  `UV_CACHE_DIR=/tmp/uv-cache uv run --locked --python 3.15 --extra tests --extra asynq --extra codemod --with pytest-cov pytest --cov=pycroscope --cov-report=term-missing --cov-report=json:coverage.json pycroscope`
 - To generate an HTML line-by-line coverage report locally, add `--cov-report=html` to the coverage command above.
   The report is written to `htmlcov/index.html`.
 - The pinned-full-coverage check is checked in as `tools/check_full_coverage.py`; run it with
