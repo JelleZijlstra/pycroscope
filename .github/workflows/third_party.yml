@@ -10,7 +10,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.14"
 
@@ -18,4 +18,4 @@ jobs:
         uses: astral-sh/setup-uv@v7
 
       - name: Run third-party checks
-        run: uv run --locked python tools/third_party_ci.py
+        run: uv run --locked --with 'line-profiler>=5.1' python tools/third_party_ci.py
