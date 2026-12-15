@@ -1,0 +1,1 @@
+- Apply the typing spec’s TypedDict keyword forwarding rules: unpacked extra items require a compatible keyword catch-all.

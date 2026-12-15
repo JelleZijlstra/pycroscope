@@ -1025,11 +1025,11 @@ class TestCalls(TestNameCheckVisitorBase):
         def takes_ab(a: int, b: str = "") -> None:
             pass
 
-        class TD1(TypedDict):
+        class TD1(TypedDict, closed=True):
             a: int
             b: NotRequired[str]
 
-        class TD2(TypedDict):
+        class TD2(TypedDict, closed=True):
             a: NotRequired[int]
             b: str
 
@@ -1117,11 +1117,11 @@ class TestCalls(TestNameCheckVisitorBase):
     def test_kw_only(self):
         from typing_extensions import NotRequired, TypedDict
 
-        class TD(TypedDict):
+        class TD(TypedDict, closed=True):
             a: int
             b: NotRequired[str]
 
-        class BadTD(TypedDict):
+        class BadTD(TypedDict, closed=True):
             a: NotRequired[int]
             b: NotRequired[str]
 
@@ -2047,13 +2047,13 @@ class TestUnpack(TestNameCheckVisitorBase):
         def optional_int(name: str, *, label: int = 0, **kwargs: int) -> None: ...
 
         def forward_open(**kwargs: Unpack[Open]) -> None:
-            exact(**kwargs)
+            exact(**kwargs)  # E: incompatible_call
             object_tail(**kwargs)
             int_tail(**kwargs)  # E: incompatible_argument
             optional_str(**kwargs)  # E: incompatible_argument
 
         def forward_explicit_open(**kwargs: Unpack[ExplicitOpen]) -> None:
-            exact(**kwargs)
+            exact(**kwargs)  # E: incompatible_call
             int_tail(**kwargs)  # E: incompatible_argument
 
         def forward_closed(**kwargs: Unpack[Closed]) -> None:
@@ -2088,9 +2088,9 @@ class TestUnpack(TestNameCheckVisitorBase):
             extra: ExtraInt,
             readonly_extra: ReadOnlyExtraInt,
         ) -> None:
-            exact(**opened)
+            exact(**opened)  # E: incompatible_call
             int_tail(**opened)  # E: incompatible_argument
-            exact(**explicit_open)
+            exact(**explicit_open)  # E: incompatible_call
             int_tail(**explicit_open)  # E: incompatible_argument
             exact(**closed)
             exact(**never)
@@ -2107,7 +2107,7 @@ class TestUnpack(TestNameCheckVisitorBase):
             extra_or_closed: ExtraInt | Closed,
             open_or_extra: Open | ExtraInt,
         ) -> None:
-            exact(**open_or_closed)
+            exact(**open_or_closed)  # E: incompatible_call
             int_tail(**open_or_closed)  # E: incompatible_argument
             exact(**extra_or_closed)  # E: incompatible_call
             object_tail(**extra_or_closed)
@@ -2115,6 +2115,57 @@ class TestUnpack(TestNameCheckVisitorBase):
             exact(**open_or_extra)  # E: incompatible_call
             object_tail(**open_or_extra)
             int_tail(**open_or_extra)  # E: incompatible_argument
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_unpacking_into_open_typed_dict_kwargs(self):
+        from typing import overload
+
+        from typing_extensions import NotRequired, TypedDict, Unpack, assert_type
+
+        class Open(TypedDict):
+            name: str
+
+        class Child(Open):
+            rating: NotRequired[int]
+
+        class Closed(TypedDict, closed=True):
+            name: str
+
+        class ExtraStr(TypedDict, extra_items=str):
+            rating: NotRequired[int]
+
+        def open_target(**kwargs: Unpack[Open]) -> None: ...
+
+        def child_target(**kwargs: Unpack[Child]) -> None: ...
+
+        def closed_target(**kwargs: Unpack[Closed]) -> None: ...
+
+        def rating_target(*, rating: int = 0, **kwargs: str) -> None: ...
+
+        def rating_required(*, rating: str, **kwargs: str) -> None: ...
+
+        @overload
+        def overloaded(tag: int, /, **kwargs: Unpack[Open]) -> int: ...
+        @overload
+        def overloaded(tag: str, /, **kwargs: Unpack[Closed]) -> str: ...
+        def overloaded(tag: int | str, /, **kwargs: object) -> int | str:
+            return tag
+
+        def forward(opened: Open, child: Child, extra: ExtraStr) -> None:
+            open_target(**opened)
+            open_target(**child)
+            open_target(**{"name": "movie", "rating": 5})
+            open_target(name="movie", rating=5)  # E: incompatible_call
+            child_target(**opened)  # E: incompatible_argument
+            closed_target(**opened)  # E: incompatible_call
+            rating_target(**extra)
+            rating_required(**extra)  # E: incompatible_call
+            assert_type(overloaded(1, **child), int)
+            overloaded("", **opened)  # E: incompatible_call
+
+        def union_forward(typed: Open | Child) -> None:
+            open_target(**typed)
+            child_target(**typed)  # E: incompatible_argument
 
     @assert_passes(run_in_both_module_modes=True)
     def test_callable_assignment_respects_closed_and_extra_items(self):
