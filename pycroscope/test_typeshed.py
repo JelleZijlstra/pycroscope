@@ -1082,7 +1082,7 @@ class TestGetGenericBases:
             io.BytesIO,
         )
 
-    # This test uses `urllib` stubs to check a fix for a previous bug involving name collisions 
+    # This test uses `urllib` stubs to check a fix for a previous bug involving name collisions
     # (https://github.com/quora/pyanalyze/pull/336), but the `urllib` stubs changed on 3.15+.
     # `test_get_fq_name_rejects_shadowed_base` tests that bugfix in a way that's isolated
     # from typeshed changes.
