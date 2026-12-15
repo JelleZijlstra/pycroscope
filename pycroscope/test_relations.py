@@ -301,6 +301,31 @@ class TestRelations(TestNameCheckVisitorBase):
                 assert_type(ge0, Eq0 | Ge1)
             """)
 
+    @skip_before((3, 12))
+    def test_union_inside_variadic_tuple(self):
+        self.assert_passes("""
+            Many = tuple[int | str, ...]
+            type Triple = tuple[str, int, str] | tuple[str, str, str]
+            type Homogeneous = (
+                tuple[str, *tuple[int, ...], str] | tuple[str, *tuple[str, ...], str]
+            )
+
+            def triple(x: Triple) -> None: ...
+            def homogeneous(x: Homogeneous) -> None: ...
+
+            def variadic(x: tuple[str, *Many, str]) -> None:
+                triple(x)  # E: incompatible_argument
+                homogeneous(x)  # E: incompatible_argument
+
+            def fixed(x: tuple[str, int | str, str]) -> None:
+                triple(x)
+
+            def suffix(x: tuple[str, *Many, int | str]) -> (
+                tuple[str, *Many, int] | tuple[str, *Many, str]
+            ):
+                return x
+            """)
+
     @assert_passes()
     def test_literal_tuple_equivalent_to_tuple_of_literals(self):
         from typing_extensions import Literal, assert_type

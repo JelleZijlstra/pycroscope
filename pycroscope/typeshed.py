@@ -55,7 +55,7 @@ from .signature import (
     SigParameter,
     make_bound_method,
 )
-from .stacked_scopes import Composite, uniq_chain
+from .stacked_scopes import Composite
 from .value import (
     UNINITIALIZED_VALUE,
     AnnotationExpr,
@@ -88,7 +88,6 @@ from .value import (
     class_owner_from_key,
     class_owner_from_qualname,
     get_self_param,
-    iter_type_params_in_value,
     make_coro_type,
     replace_fallback,
     type_param_to_value,
@@ -681,12 +680,13 @@ class TypeshedFinder:
             )
         elif isinstance(info, typeshed_client.NameInfo):
             if isinstance(info.ast, ast.ClassDef):
-                if info.child_nodes and attr in info.child_nodes:
-                    child_info = info.child_nodes[attr]
+                child = self._get_child_info(info, attr, mod, owner)
+                if child is not None:
+                    child_info, child_mod = child
                     if isinstance(child_info, typeshed_client.NameInfo):
                         return self._get_value_from_child_info(
                             child_info.ast,
-                            mod,
+                            child_mod,
                             on_class=on_class,
                             parent_name=info.ast.name,
                             owner=owner,
@@ -765,16 +765,37 @@ class TypeshedFinder:
         assert False, repr(node)
 
     def _get_child_info(
-        self, info: typeshed_client.resolver.ResolvedName, attr: str, mod: str
+        self,
+        info: typeshed_client.resolver.ResolvedName,
+        attr: str,
+        mod: str,
+        owner: _ClassOwner | None = None,
     ) -> tuple[typeshed_client.resolver.ResolvedName, str] | None:
         if info is None:
             return None
         elif isinstance(info, typeshed_client.ImportedInfo):
-            return self._get_child_info(info.info, attr, ".".join(info.source_module))
+            return self._get_child_info(
+                info.info, attr, ".".join(info.source_module), owner
+            )
         elif isinstance(info, typeshed_client.NameInfo):
             if isinstance(info.ast, ast.ClassDef):
                 if info.child_nodes and attr in info.child_nodes:
                     return info.child_nodes[attr], mod
+                # NamedTuple is a factory at runtime. Its stub describes the
+                # generated members, but its constructor is the factory's, not
+                # the constructor of the generated class.
+                if attr not in {"__init__", "__new__"}:
+                    for base in info.ast.bases:
+                        value = self._parse_expr(base, mod, owner)
+                        if isinstance(value, KnownValue) and is_typing_name(
+                            value.val, "NamedTuple"
+                        ):
+                            return self._get_child_info(
+                                self._get_info_for_name("typing.NamedTuple"),
+                                attr,
+                                "typing",
+                                owner,
+                            )
                 return None
             return None  # TODO maybe we need this for aliased methods
         return None
@@ -786,20 +807,11 @@ class TypeshedFinder:
         attr: str,
         owner: _ClassOwner | None,
     ) -> ClassSymbol | None:
-        if info is None:
+        child = self._get_child_info(info, attr, mod, owner)
+        if child is None:
             return None
-        if isinstance(info, typeshed_client.ImportedInfo):
-            return self._get_direct_symbol_from_info(
-                info.info, ".".join(info.source_module), attr, owner
-            )
-        if not (
-            isinstance(info, typeshed_client.NameInfo)
-            and isinstance(info.ast, ast.ClassDef)
-            and info.child_nodes
-            and attr in info.child_nodes
-        ):
-            return None
-        return self._symbol_from_child_info(info.child_nodes[attr], mod, owner)
+        child_info, child_mod = child
+        return self._symbol_from_child_info(child_info, child_mod, owner)
 
     def _symbol_from_child_info(
         self,
@@ -1294,7 +1306,7 @@ class TypeshedFinder:
         self, mod: str, owner: _ClassOwner | None
     ) -> _AnnotationContext:
         self_key = owner.class_key if owner is not None else None
-        return _AnnotationContext(self, mod, self_key=self_key)
+        return _AnnotationContext(self, mod, self_key=self_key, can_assign_ctx=self.ctx)
 
     def _get_signature_from_func_def(
         self,
@@ -1472,20 +1484,14 @@ class TypeshedFinder:
         if arg.annotation is not None:
             typ = self._parse_annotation(arg.annotation, module, owner)
         elif owner is not None and is_self:
-            bases = self.get_bases(owner.class_key)
-            if bases is None:
-                typ = TypedValue(owner.class_key)
-            else:
-                typevars = uniq_chain(
-                    tuple(iter_type_params_in_value(base)) for base in bases
+            type_params = self.ctx.get_type_parameters(owner.class_key)
+            if type_params:
+                typ = GenericValue(
+                    owner.class_key,
+                    [type_param_to_value(type_param) for type_param in type_params],
                 )
-                if typevars:
-                    typ = GenericValue(
-                        owner.class_key,
-                        [type_param_to_value(type_param) for type_param in typevars],
-                    )
-                else:
-                    typ = TypedValue(owner.class_key)
+            else:
+                typ = TypedValue(owner.class_key)
 
         name = arg.arg
         if kind is ParameterKind.POSITIONAL_OR_KEYWORD and is_positional_only_arg_name(

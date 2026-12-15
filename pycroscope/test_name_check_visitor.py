@@ -1829,6 +1829,17 @@ class TestNameCheckVisitor(TestNameCheckVisitorBase):
             capromys = 1
             capromys = 2  # E: class_variable_redefinition
 
+    @assert_passes(run_in_both_module_modes=True)
+    def test_class_loop_bindings(self):
+        class Container:
+            for field in ("first", "second"):
+                locals()[field] = field
+
+        class WhileContainer:
+            values = iter((1, 2))
+            while next(values, 0):
+                field = 1
+
     @assert_passes()
     def test_duplicate_attribute_augassign(self):
         class Capybara:
@@ -3386,6 +3397,23 @@ class TestVariableNameValue(TestNameCheckVisitorBase):
 
 
 class TestNewType(TestNameCheckVisitorBase):
+    @skip_before((3, 12))
+    def test_recursive_alias_base(self):
+        self.assert_passes(
+            """
+            from typing import NewType
+
+            type A = list[A]
+            type B[T] = list[B[T] | T]
+            N = NewType("N", A)
+            Specialized = NewType("Specialized", B[int])
+
+            def check(value: A) -> N:
+                return N(value)
+            """,
+            run_in_both_module_modes=True,
+        )
+
     @assert_passes()
     def test_basic(self):
         from typing import NewType

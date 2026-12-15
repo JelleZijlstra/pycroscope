@@ -1876,6 +1876,60 @@ class TestGenericClasses(TestNameCheckVisitorBase):
         contra_ok: Contra[int] = Contra[object]()
 
     @skip_before((3, 12))
+    def test_infer_variance_from_recursive_alias(self):
+        self.assert_passes("""
+            from typing import Callable
+
+            type Plain = int | list[Plain]
+            type Tree[T] = T | tuple[Tree[T], ...]
+            type Mutable[T] = T | list[Mutable[T]]
+            type Flipped[T] = T | Callable[[Flipped[T]], None]
+            type Swapped[T, U] = T | tuple[Swapped[U, T], ...]
+            type Left[T] = T | tuple[Right[T], ...]
+            type Right[T] = tuple[Left[T], ...]
+
+            class PlainBox[T]:
+                def get(self) -> Plain:
+                    return 1
+
+            class Co[T]:
+                def get(self) -> Tree[T]:
+                    raise NotImplementedError
+
+            class Contra[T]:
+                def put(self, value: Tree[T]) -> None:
+                    pass
+
+            class Inv[T]:
+                def get(self) -> Mutable[T]:
+                    raise NotImplementedError
+
+            class Flip[T]:
+                def get(self) -> Flipped[T]:
+                    raise NotImplementedError
+
+            class Swap[T]:
+                def get(self) -> Swapped[int, T]:
+                    raise NotImplementedError
+
+            class Mutual[T]:
+                def get(self) -> Left[T]:
+                    raise NotImplementedError
+
+            def check(co: Co[int], contra: Contra[object], inv: Inv[int], flip: Flip[int]):
+                a: Co[object] = co
+                b: Contra[int] = contra
+                c: Inv[object] = inv  # E: incompatible_assignment
+                d: Flip[object] = flip  # E: incompatible_assignment
+                print(a, b, c, d)
+
+            def check_specializations(swap: Swap[int], mutual: Mutual[int]):
+                a: Swap[object] = swap
+                b: Mutual[object] = mutual
+                print(a, b)
+            """)
+
+    @skip_before((3, 12))
     def test_infer_variance_from_member_annotations(self):
         self.assert_passes(
             """
@@ -2189,6 +2243,71 @@ class TestGenericClasses(TestNameCheckVisitorBase):
 
 
 class TestIntegration(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_wraps_paramspec_closure(self):
+        from collections.abc import Callable
+        from functools import wraps
+        from typing import TypeVar
+
+        from typing_extensions import ParamSpec, assert_type
+
+        P = ParamSpec("P")
+        R = TypeVar("R")
+
+        def decorate(func: Callable[P, R]) -> Callable[P, R]:
+            name = func.__name__
+
+            @wraps(func)
+            def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+                if not name:
+                    raise ValueError(name)
+                return func(*args, **kwargs)
+
+            return wrapper
+
+        def check():
+            @decorate
+            def target(value: int, *, suffix: str) -> str:
+                return str(value) + suffix
+
+            assert_type(target(1, suffix="!"), str)
+            target("bad", suffix="!")  # E: incompatible_argument
+            target(1)  # E: incompatible_call
+
+    @skip_before((3, 12))
+    def test_wraps_nested_generic_closure(self):
+        self.assert_passes(
+            """
+            from collections.abc import Callable
+            from functools import wraps
+            from typing import assert_type
+
+            def outer[**P, R](func: Callable[P, R]) -> Callable[P, R]:
+                def decorate[**Q, S](wrapped: Callable[Q, S]) -> Callable[Q, S]:
+                    name = wrapped.__name__
+
+                    @wraps(wrapped)
+                    def wrapper(*args: Q.args, **kwargs: Q.kwargs) -> S:
+                        if not name:
+                            raise ValueError(name)
+                        unused = 1  # E: unused_variable
+                        return wrapped(*args, **kwargs)
+
+                    return wrapper
+                return decorate(func)
+
+            def check():
+                @outer
+                def target(value: int, *, suffix: str) -> str:
+                    return str(value) + suffix
+
+                assert_type(target(1, suffix="!"), str)
+                target("bad", suffix="!")  # E: incompatible_argument
+                target(1)  # E: incompatible_call
+            """,
+            run_in_both_module_modes=True,
+        )
+
     @assert_passes()
     def test_wraps(self):
         import functools
