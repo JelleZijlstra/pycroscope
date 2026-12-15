@@ -15,6 +15,7 @@ from collections.abc import Collection, MutableSequence, Reversible, Sequence, S
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Generic, List, NewType, Type, TypeVar, Union
+from unittest.mock import Mock
 from urllib.error import HTTPError
 
 import pytest
@@ -28,7 +29,7 @@ from .signature import OverloadedSignature, Signature, SigParameter
 from .test_arg_spec import ClassWithCall
 from .test_config import TEST_OPTIONS
 from .test_name_check_visitor import TestNameCheckVisitorBase
-from .test_node_visitor import assert_passes
+from .test_node_visitor import assert_passes, only_before
 from .tests import make_simple_sequence
 from .typeshed import TypeshedFinder, TypeshedPath
 from .value import (
@@ -239,6 +240,16 @@ class TestTypeshedClient(TestNameCheckVisitorBase):
                 raise AttributeError(name)
 
         assert tsf._get_fq_name(ExplodesOnQualname()) is None
+
+    def test_get_fq_name_rejects_shadowed_base(self, monkeypatch) -> None:
+        base = type("Result", (), {})
+        result = type("Result", (base,), {})
+        monkeypatch.setitem(globals(), "Result", result)
+
+        # Avoid the stub lookups that Checker performs during initialization.
+        tsf = TypeshedFinder(ctx=Mock(spec=Checker))
+        assert tsf._get_fq_name(result) == f"{__name__}.Result"
+        assert tsf._get_fq_name(base) is None
 
     @assert_passes()
     def test_datetime(self):
@@ -1070,19 +1081,18 @@ class TestGetGenericBases:
             io.BytesIO,
         )
 
+    # ParseResult is generic in the Python 3.15 stubs, but this test expects
+    # it to have no type arguments. test_get_fq_name_rejects_shadowed_base
+    # recreates the __qualname__ collision that ParseResult and _ParseResultBase
+    # had before Python 3.14.
+    @only_before((3, 15))
     def test_parse_result(self):
-        parse_result_args = []
-        if sys.version_info >= (3, 15):
-            component = AnyValue(AnySource.generic_argument)
-            parse_result_args = [component]
-            parse_result_base_args = [[TypedValue(str), component]]
-        elif sys.version_info >= (3, 14):
+        parse_result_base_args = [[]]
+        if sys.version_info >= (3, 14):
             parse_result_base_args = [
                 [TypedValue(str)],
                 [TypedValue(str), TypedValue(str)],
             ]
-        else:
-            parse_result_base_args = [[]]
 
         self.check(
             [
@@ -1092,12 +1102,13 @@ class TestGetGenericBases:
                     collections.abc.Container: [AnyValue(AnySource.explicit)],
                     collections.abc.Collection: [AnyValue(AnySource.generic_argument)],
                     collections.abc.Sequence: [AnyValue(AnySource.generic_argument)],
-                    urllib.parse.ParseResult: parse_result_args,
+                    urllib.parse.ParseResult: [],
                     urllib.parse._ParseResultBase: base_args,
                     tuple: [AnyValue(AnySource.generic_argument)],
                     urllib.parse._ResultMixinStr: [],
                     urllib.parse._NetlocResultMixinBase: [TypedValue(str)],
                     urllib.parse._NetlocResultMixinStr: [],
+                    urllib.parse._ResultMixinStr: [],
                 }
                 for base_args in parse_result_base_args
             ],
