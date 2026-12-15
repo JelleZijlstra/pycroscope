@@ -1081,10 +1081,10 @@ class TestGetGenericBases:
             io.BytesIO,
         )
 
-    # ParseResult is generic in the Python 3.15 stubs, but this test expects
-    # it to have no type arguments. test_get_fq_name_rejects_shadowed_base
-    # recreates the __qualname__ collision that ParseResult and _ParseResultBase
-    # had before Python 3.14.
+    # This test uses `urllib` stubs to check a fix for a previous bug involving name collisions 
+    # (https://github.com/quora/pyanalyze/pull/336), but the `urllib` stubs changed on 3.15+.
+    # `test_get_fq_name_rejects_shadowed_base` tests that bugfix in a way that's isolated
+    # from typeshed changes.
     @only_before((3, 15))
     def test_parse_result(self):
         parse_result_base_args = [[]]
