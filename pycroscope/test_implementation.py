@@ -2048,12 +2048,18 @@ class TestNamedTuple(TestNameCheckVisitorBase):
         from typing import NamedTuple
 
         def capybara() -> None:
+            NamedTuple("x", [("y", int)], z=str)  # E: incompatible_call
+            NamedTuple("x", [("y", int)])  # ok
+
+    @only_before((3, 15))
+    @assert_passes()
+    def test_deprecated_forms(self):
+        from typing import NamedTuple
+
+        def capybara() -> None:
             NamedTuple("x", y=int)  # E: deprecated
             NamedTuple("x")  # E: deprecated
             NamedTuple("x", None)  # E: deprecated
-            NamedTuple("x", [("y", int)], z=str)  # E: incompatible_call
-
-            NamedTuple("x", [("y", int)])  # ok
 
     @only_before((3, 13))
     @assert_passes()
@@ -2064,13 +2070,29 @@ class TestNamedTuple(TestNameCheckVisitorBase):
             NamedTuple("x", None, y=int)  # E: incompatible_call
 
     @skip_before((3, 13))
+    @only_before((3, 15))
     @assert_passes()
-    def test_namedtuple_after_3_13(self):
+    def test_namedtuple_3_13_and_3_14(self):
         from typing import NamedTuple
 
         def capybara() -> None:
-            # on 3.13+ we get a second error from calling the runtime
+            # Both _namedtuple_impl and NamedTuple itself reject this combination.
             NamedTuple("x", None, y=int)  # E: incompatible_call  # E: incompatible_call
+
+    @skip_before((3, 15))
+    @assert_passes(run_in_both_module_modes=True)
+    def test_removed_forms(self):
+        from typing import NamedTuple
+
+        def capybara(name: str) -> None:
+            NamedTuple(name, y=int)  # E: incompatible_call
+            NamedTuple(name)  # E: incompatible_call
+            NamedTuple("x", None, y=int)  # E: incompatible_call
+
+            NamedTuple(name, None)  # E: incompatible_argument
+            # With both arguments known, pycroscope also evaluates the call.
+            # The resulting TypeError accounts for the second diagnostic.
+            NamedTuple("x", None)  # E: incompatible_argument  # E: incompatible_call
 
 
 class TestTypingConstructNameMatching(TestNameCheckVisitorBase):

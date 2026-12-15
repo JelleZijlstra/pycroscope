@@ -3001,8 +3001,13 @@ def _newtype_impl(ctx: CallContext) -> Value:
 # typing.NamedTuple
 def _namedtuple_impl(ctx: CallContext) -> Value:
     _check_assignment_name_match(ctx, "typename", "NamedTuple")
+    # On 3.15+, the signature has no **kwargs parameter and already rejects
+    # the calls checked below.
+    if "kwargs" not in ctx.vars:
+        return AnyValue(AnySource.inference)
+
     has_kwargs = bool(_get_known_kwargs_entries(ctx.vars["kwargs"]))
-    # Mirrors the runtime logic in typing.NamedTuple in 3.13
+    # Mirrors the runtime logic in typing.NamedTuple in 3.13 and 3.14.
     if ctx.vars["fields"] is NO_ARG_SENTINEL:
         if has_kwargs:
             ctx.show_error(
@@ -4177,29 +4182,37 @@ def get_default_argspecs() -> dict[object, ConcreteSignature]:
         except AttributeError:
             pass
         else:
-            sig = Signature.make(
+            fields_type = GenericValue(
+                collections.abc.Iterable,
                 [
-                    SigParameter("typename", _POS_ONLY, annotation=TypedValue(str)),
+                    SequenceValue(
+                        tuple,
+                        [
+                            (False, TypedValue(str)),
+                            (False, AnyValue(AnySource.inference)),
+                        ],
+                    )
+                ],
+            )
+            namedtuple_params = [
+                SigParameter("typename", _POS_ONLY, annotation=TypedValue(str))
+            ]
+            if sys.version_info >= (3, 15):
+                namedtuple_params.append(
+                    SigParameter("fields", _POS_ONLY, annotation=fields_type)
+                )
+            else:
+                namedtuple_params += [
                     SigParameter(
                         "fields",
                         _POS_ONLY,
-                        annotation=GenericValue(
-                            collections.abc.Iterable,
-                            [
-                                SequenceValue(
-                                    tuple,
-                                    [
-                                        (False, TypedValue(str)),
-                                        (False, AnyValue(AnySource.inference)),
-                                    ],
-                                )
-                            ],
-                        )
-                        | KnownValue(None),
+                        annotation=fields_type | KnownValue(None),
                         default=NO_ARG_SENTINEL,
                     ),
                     SigParameter("kwargs", ParameterKind.VAR_KEYWORD),
-                ],
+                ]
+            sig = Signature.make(
+                namedtuple_params,
                 return_annotation=TypedValue(type),
                 callable=namedtuple_func,
                 impl=_namedtuple_impl,
