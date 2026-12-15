@@ -15,6 +15,7 @@ from collections.abc import Collection, MutableSequence, Reversible, Sequence, S
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Generic, List, NewType, Type, TypeVar, Union
+from unittest.mock import Mock
 from urllib.error import HTTPError
 
 import pytest
@@ -28,7 +29,7 @@ from .signature import OverloadedSignature, Signature, SigParameter
 from .test_arg_spec import ClassWithCall
 from .test_config import TEST_OPTIONS
 from .test_name_check_visitor import TestNameCheckVisitorBase
-from .test_node_visitor import assert_passes
+from .test_node_visitor import assert_passes, only_before
 from .tests import make_simple_sequence
 from .typeshed import TypeshedFinder, TypeshedPath
 from .value import (
@@ -239,6 +240,17 @@ class TestTypeshedClient(TestNameCheckVisitorBase):
                 raise AttributeError(name)
 
         assert tsf._get_fq_name(ExplodesOnQualname()) is None
+
+    # regression test for https://github.com/quora/pyanalyze/pull/336
+    def test_get_fq_name_rejects_shadowed_base(self, monkeypatch) -> None:
+        base = type("Result", (), {})
+        result = type("Result", (base,), {})
+        monkeypatch.setitem(globals(), "Result", result)
+
+        # Avoid the stub lookups that Checker performs during initialization.
+        tsf = TypeshedFinder(ctx=Mock(spec=Checker))
+        assert tsf._get_fq_name(result) == f"{__name__}.Result"
+        assert tsf._get_fq_name(base) is None
 
     @assert_passes()
     def test_datetime(self):
@@ -1070,6 +1082,11 @@ class TestGetGenericBases:
             io.BytesIO,
         )
 
+    # This test uses `urllib` stubs to check a fix for a previous bug involving name collisions
+    # (https://github.com/quora/pyanalyze/pull/336), but the `urllib` stubs changed on 3.15+.
+    # `test_get_fq_name_rejects_shadowed_base` tests that bugfix in a way that's isolated
+    # from typeshed changes.
+    @only_before((3, 15))
     def test_parse_result(self):
         parse_result_base_args = [[]]
         if sys.version_info >= (3, 14):
