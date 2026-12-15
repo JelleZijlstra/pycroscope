@@ -241,6 +241,7 @@ class TestTypeshedClient(TestNameCheckVisitorBase):
 
         assert tsf._get_fq_name(ExplodesOnQualname()) is None
 
+    # regression test for https://github.com/quora/pyanalyze/pull/336
     def test_get_fq_name_rejects_shadowed_base(self, monkeypatch) -> None:
         base = type("Result", (), {})
         result = type("Result", (base,), {})
