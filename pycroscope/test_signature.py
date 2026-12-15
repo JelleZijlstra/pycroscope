@@ -1017,6 +1017,53 @@ class TestCalls(TestNameCheckVisitorBase):
             takes_a_b(**d)  # ok
 
     @assert_passes()
+    def test_unpack_merged_dict(self):
+        from typing import Literal
+
+        def takes(*, x: int) -> None: ...
+        def one(key: Literal["x"]) -> None: ...
+        def two(first: Literal["x"], second: Literal["y"]) -> None: ...
+
+        def pair(a: str, b: str) -> None: ...
+
+        def check(a: str, b: str) -> None:
+            good = {**{"x": "old"}, **{"x": 1}}
+            bad = {**{"x": 1}, **{"x": "bad"}}
+            takes(**good)
+            takes(**bad)  # E: incompatible_argument
+            one(*good)
+            two(*{**{"x": 1, "y": 2}, **{"x": 3}})
+            pair(*{a: 1, b: 2})
+            takes(**{"x": 1}, **{"x": 2})  # E: incompatible_call
+
+    @assert_passes()
+    def test_unpack_merged_dict_optional_keys(self):
+        from typing import Literal
+
+        from typing_extensions import TypedDict
+
+        class Strings(TypedDict, total=False, closed=True):
+            x: str
+
+        class Ints(TypedDict, total=False, closed=True):
+            x: int
+
+        def requires_x(*, x: int) -> None: ...
+        def accepts_x(*, x: int = 0) -> None: ...
+        def both(*, x: int, y: int) -> None: ...
+
+        def check(s: Strings, i: Ints, key: Literal["x", "y"]) -> None:
+            requires_x(**{**s, "x": 1})
+            requires_x(**{"x": 1, **i})
+            requires_x(**{"x": 1, **s})  # E: incompatible_argument
+            requires_x(**{"x": "old", **i})  # E: incompatible_argument
+            requires_x(**{**i, **i})  # E: incompatible_call
+            accepts_x(**{**i, **s})  # E: incompatible_argument
+            accepts_x(**{**s, **i})  # E: incompatible_argument
+            both(**{key: "old", **{"x": 1, "y": 2}})
+            both(**{**{"x": 1, "y": 2}, key: 3})
+
+    @assert_passes()
     def test_star_kwargs(self):
         from typing import Any, Dict, Sequence
 

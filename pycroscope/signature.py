@@ -2815,17 +2815,22 @@ def _preprocess_kwargs_no_mvv(
 def _preprocess_kwargs_kv_pairs(
     items: Sequence[KVPair], ctx: CheckCallContext
 ) -> tuple[dict[str, tuple[bool, Value]], Value | None] | None:
-    out_items = {}
+    out_items: dict[str, tuple[bool, Value]] = {}
     possible_values = []
-    covered_keys: set[Value] = set()
-    for pair in reversed(items):
+
+    def record(name: str, required: bool, value: Value) -> None:
+        # An optional write can replace the value but cannot remove the key.
+        if not required and name in out_items:
+            required, previous = out_items[name]
+            value = unite_values(previous, value)
+        out_items[name] = (required, value)
+
+    for pair in items:
         if not pair.is_many:
             key = replace_fallback(pair.key)
             if isinstance(key, KnownValue):
                 if isinstance(key.val, str):
-                    if key in covered_keys:
-                        continue
-                    out_items[key.val] = (pair.is_required, pair.value)
+                    record(key.val, pair.is_required, pair.value)
                     continue
                 else:
                     ctx.on_error(
@@ -2858,7 +2863,7 @@ def _preprocess_kwargs_kv_pairs(
                 has_non_literal = True
         if possible_keys and not has_non_literal:
             for key in possible_keys:
-                out_items[key] = (False, pair.value)
+                record(key, False, pair.value)
         else:
             possible_values.append(pair.value)
     if possible_values:

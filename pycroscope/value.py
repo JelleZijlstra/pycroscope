@@ -4643,7 +4643,18 @@ def concrete_values_from_iterable(
         return MultiValuedValue(possibilities)
     elif isinstance(value, DictIncompleteValue):
         if all(pair.is_required and not pair.is_many for pair in value.kv_pairs):
-            return [pair.key for pair in value.kv_pairs]
+            # Overwriting a key preserves its original position. Two keys with
+            # the same inferred type need not be equal unless their values are known.
+            keys = []
+            seen: set[KnownValue] = set()
+            for pair in value.kv_pairs:
+                key = replace_fallback(pair.key)
+                if isinstance(key, KnownValue):
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                keys.append(pair.key)
+            return keys
     elif isinstance(value, KnownValue):
         if isinstance(value.val, (str, bytes, range)):
             if len(value.val) < ITERATION_LIMIT:
