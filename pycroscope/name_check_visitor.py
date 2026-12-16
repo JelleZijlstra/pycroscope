@@ -369,6 +369,9 @@ from .value import (
 )
 from .yield_checker import YieldChecker
 
+if sys.version_info >= (3, 14):
+    from string.templatelib import Interpolation, Template
+
 _UNSET = object()
 
 _AST_TYPE_ALIAS = getattr(ast, "TypeAlias", None)
@@ -9943,6 +9946,18 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 lst + [new_elt] for lst in possible_values for new_elt in to_add
             ]
         return unite_values(*[KnownValue("".join(lst)) for lst in possible_values])
+
+    if sys.version_info >= (3, 14):
+
+        def visit_TemplateStr(self, node: ast.TemplateStr) -> Value:
+            self._generic_visit_list(node.values)
+            return TypedValue(Template)
+
+        def visit_Interpolation(self, node: ast.Interpolation) -> Value:
+            self.visit(node.value)
+            if node.format_spec is not None:
+                self.visit(node.format_spec)
+            return TypedValue(Interpolation)
 
     def visit_FormattedValue(self, node: ast.FormattedValue) -> Value:
         val = self.visit(node.value)

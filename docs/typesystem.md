@@ -7,6 +7,10 @@ Classes declared with `NamedTuple` in stubs expose generated methods such as
 a `collections.namedtuple` class. Methods returning `Self`, such as `_replace`
 and `_make`, preserve the concrete subclass type.
 
+On Python 3.14 and later, pycroscope infers `string.templatelib.Template` for
+template strings such as `t"Hi {name}"`. It checks expressions in interpolations
+and format specifications, including both `value` and `width` in `t"{value:{width}}"`.
+
 ## Extensions
 
 In addition to the standard Python type system, pycroscope supports a number of non-standard extensions:

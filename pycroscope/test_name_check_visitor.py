@@ -4425,6 +4425,25 @@ class TestMissingF(TestNameCheckVisitorBase):
         )
 
 
+class TestTemplateStrings(TestNameCheckVisitorBase):
+    @skip_before((3, 14))
+    def test_template_strings(self):
+        self.assert_passes(
+            """
+            from string.templatelib import Template
+            from typing import assert_type
+
+            def greet(x: str, width: int) -> None:
+                assert_type(t"Hi {x}", Template)
+                assert_type(t"{x!r:>{width}}", Template)
+                assert_type(t"plain", Template)
+                print(t"{missing}")  # E: undefined_name
+                print(t"{x:{missing_width}}")  # E: undefined_name
+            """,
+            run_in_both_module_modes=True,
+        )
+
+
 class TestFStrings(TestNameCheckVisitorBase):
     @assert_passes()
     def test_fstr(self):
