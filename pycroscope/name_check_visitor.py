@@ -7596,6 +7596,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             with (
                 self.asynq_checker.set_func_name(
                     node.name,
+                    is_native_async=isinstance(node, ast.AsyncFunctionDef),
                     async_kind=info.async_kind,
                     is_classmethod=FunctionDecorator.classmethod
                     in info.decorator_kinds,
