@@ -2094,15 +2094,24 @@ class TestSyntheticType(TestNameCheckVisitorBase):
 
     @assert_passes()
     def test_runtime_type_object_skips_non_string_class_entries(self):
+        import sys
+        from contextlib import ExitStack
         from typing import Protocol
+
+        import pytest
 
         class WantsX(Protocol):
             x: int
 
-        class Weird:
-            locals()[1] = 2  # E: incompatible_argument
-            __annotations__ = {1: int, "x": int}
-            x = 1
+        with ExitStack() as stack:
+            if sys.version_info >= (3, 13):
+                message = "non-string key in the __dict__ of class Weird"
+                stack.enter_context(pytest.warns(RuntimeWarning, match=message))
+
+            class Weird:
+                locals()[1] = 2  # E: incompatible_argument
+                __annotations__ = {1: int, "x": int}
+                x = 1
 
         ok: WantsX = Weird()
         print(ok)

@@ -20,6 +20,7 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
 ]
 
 dependencies = [
@@ -34,7 +35,7 @@ tests = [
   "typing_extensions==4.16.0",
   "mypy_extensions",
   "attrs",
-  "pydantic",
+  "pydantic>=2.14",
   "annotated-types",
   "ast_decompiler>=0.4.0",
 ]
