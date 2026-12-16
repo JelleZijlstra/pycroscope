@@ -1,11 +1,40 @@
 # static analysis: ignore
 from .error_code import ErrorCode
 from .test_name_check_visitor import TestNameCheckVisitorBase
-from .test_node_visitor import assert_passes
+from .test_node_visitor import assert_passes, skip_before
 from .value import KnownValue, assert_is_value
 
 
 class TestImport(TestNameCheckVisitorBase):
+    @skip_before((3, 15))
+    def test_lazy_import(self):
+        self.assert_passes(
+            """
+            from typing import assert_type
+            lazy import math
+
+            def root(x: float) -> None:
+                assert_type(math.sqrt(x), float)
+                math.missing  # E: undefined_attribute
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 15))
+    def test_lazy_modules(self):
+        self.assert_passes(
+            """
+            from typing import assert_type
+            __lazy_modules__ = ["math"]
+            import math as m
+
+            def root(x: float) -> None:
+                assert_type(m.sqrt(x), float)
+                m.missing  # E: undefined_attribute
+            """,
+            run_in_both_module_modes=True,
+        )
+
     @assert_passes()
     def test_import(self):
         import pycroscope as P
