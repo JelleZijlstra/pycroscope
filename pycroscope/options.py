@@ -11,7 +11,7 @@ import re
 import sys
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, Generic, TypeVar
 
@@ -335,6 +335,15 @@ class PyObjectSequenceOption(ConcatenatedOption[T]):
 class Options:
     options: Mapping[str, Sequence[ConfigOption[Any]]]
     module_path: ModulePath = ()
+    # Configuration is fixed after construction. Each for_module() view resolves
+    # its own overrides, even though the underlying options mapping is shared.
+    _value_cache: dict[type[ConfigOption[Any]], Any] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+
+    def __getstate__(self) -> dict[str, Any]:
+        # Dynamically generated error code option classes cannot be pickled.
+        return {**vars(self), "_value_cache": {}}
 
     @classmethod
     def from_option_list(
@@ -358,13 +367,21 @@ class Options:
 
     def get_value_for(self, option: type[ConfigOption[T]]) -> T:
         try:
-            return self._get_value_for_no_default(option)
-        except NotFound:
-            return option.default_value
-
-    def _get_value_for_no_default(self, option: type[ConfigOption[T]]) -> T:
-        instances = [*self.options.get(option.name, ()), option(option.default_value)]
-        return option.get_value_from_instances(instances, self.module_path)
+            value = self._value_cache[option]
+        except KeyError:
+            instances = [
+                *self.options.get(option.name, ()),
+                option(option.default_value),
+            ]
+            try:
+                value = option.get_value_from_instances(instances, self.module_path)
+            except NotFound:
+                value = option.default_value
+            self._value_cache[option] = value
+        # Concatenated options produce a fresh list on every lookup.
+        if isinstance(value, list) and issubclass(option, ConcatenatedOption):
+            return value.copy()
+        return value
 
     def is_error_code_enabled(self, code: Error) -> bool:
         return self.get_value_for(ConfigOption.registry[code.name])
