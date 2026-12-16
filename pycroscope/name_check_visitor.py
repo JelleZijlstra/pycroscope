@@ -10962,6 +10962,20 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 allow_call=allow_call,
             )
 
+        # After a successful left call, only an Any operand can change
+        # the result. Keep checking user-defined reflected methods for
+        # deprecation diagnostics, even when their results are unused.
+        if (
+            not left_errors
+            and isinstance(right, MultiValuedValue)
+            and all(
+                isinstance(val, KnownValue)
+                and any(type(val.val) is typ for typ in (int, str, bytes, bool))
+                for val in right.vals
+            )
+        ):
+            return left_result
+
         with self.catch_errors() as right_errors:
             right_result, _ = self._check_dunder_call(
                 source_node,
