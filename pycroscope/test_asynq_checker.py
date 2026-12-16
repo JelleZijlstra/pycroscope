@@ -9,6 +9,8 @@ if asynq is None:
 from pathlib import Path
 
 from .asynq_checker import (
+    ForceChecksForAsynq,
+    MethodsNotCheckedForAsynq,
     _stringify_async_fn,
     get_pure_async_equivalent,
     is_impure_async_fn,
@@ -43,6 +45,40 @@ class AsynqVisitor(ConfiguredNameCheckVisitor):
 
 class TestAsynqBase(TestNameCheckVisitorBase):
     visitor_cls = AsynqVisitor
+
+
+class TestForceChecksForAsynq(TestAsynqBase):
+    @assert_passes()
+    def test_synchronous_calls_allowed_by_default(self):
+        from pycroscope.asynq_tests import async_fn
+
+        def fetch():
+            return async_fn(1)
+
+    @assert_passes(
+        extra_options=[
+            ForceChecksForAsynq(True),
+            MethodsNotCheckedForAsynq(["excluded"]),
+        ]
+    )
+    def test_force_checks_for_asynq(self):
+        from pycroscope.asynq_tests import ClassWithAsync, async_fn
+
+        client: ClassWithAsync = ClassWithAsync()
+        client.get()  # E: impure_async_call
+
+        def fetch(client: ClassWithAsync):
+            client.get()  # E: impure_async_call
+            async_fn(1)  # E: impure_async_call
+            return async_fn.asynq(1)
+
+        class Client:
+            @classmethod
+            def load(cls):
+                return async_fn(1)  # E: impure_async_call
+
+            def excluded(self):
+                return async_fn(1)
 
 
 class TestImpureAsyncCalls(TestAsynqBase):

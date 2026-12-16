@@ -18,7 +18,12 @@ from .analysis_lib import override
 from .error_code import ErrorCode
 from .functions import AsyncFunctionKind
 from .maybe_asynq import asynq
-from .options import Options, PyObjectSequenceOption, StringSequenceOption
+from .options import (
+    BooleanOption,
+    Options,
+    PyObjectSequenceOption,
+    StringSequenceOption,
+)
 from .safe import is_async_fn, safe_getattr, safe_hasattr
 from .value import (
     AnyValue,
@@ -48,6 +53,14 @@ class ClassesCheckedForAsynq(PyObjectSequenceOption[type]):
     name = "classes_checked_for_asynq"
 
 
+class ForceChecksForAsynq(BooleanOption):
+    """Check for blocking asynq calls throughout the module, including synchronous
+    functions and class methods. Disabled by default.
+    """
+
+    name = "force_checks_for_asynq"
+
+
 class NonAsynqModules(StringSequenceOption):
     """We ignore _async methods in these modules."""
 
@@ -56,8 +69,9 @@ class NonAsynqModules(StringSequenceOption):
 
 
 class MethodsNotCheckedForAsynq(StringSequenceOption):
-    """Async batching in these component methods isn't checked even when they exist on a class in
-    ClassesCheckedForAsynq."""
+    """Skip synchronous functions and methods with these names when checking
+    blocking calls under classes_checked_for_asynq or force_checks_for_asynq.
+    """
 
     name = "methods_not_checked_for_asynq"
 
@@ -101,7 +115,7 @@ class AsynqChecker:
                 yield
 
     def check_call(self, value: Value, node: ast.Call) -> None:
-        if not self.should_perform_async_checks():
+        if not self.should_perform_async_checks() and not self._should_force_checks():
             return
         if is_impure_async_fn(value):
             func_node = ast.Attribute(value=node.func, attr="asynq")
@@ -153,6 +167,12 @@ class AsynqChecker:
             return False
         return self.should_check_class_for_async(self.current_class)
 
+    def _should_force_checks(self) -> bool:
+        return self.options.get_value_for(ForceChecksForAsynq) and (
+            self.current_func_name
+            not in self.options.get_value_for(MethodsNotCheckedForAsynq)
+        )
+
     def should_check_class_for_async(self, cls: type) -> bool:
         """Returns whether we should perform async checks on all methods on this class."""
         for base_cls in self.options.get_value_for(ClassesCheckedForAsynq):
@@ -169,6 +189,15 @@ class AsynqChecker:
         replacement_call: str | None = None,
         replacement_node: ast.AST | None = None,
     ) -> None:
+        if not self.should_perform_async_checks():
+            # Adding yield alone would change a synchronous function into a
+            # generator and is invalid at module and class scope.
+            self.on_error(
+                node,
+                "blocking call to an asynchronous function",
+                ErrorCode.impure_async_call,
+            )
+            return
         if replacement_call is None:
             message = "impure async call (you should yield it)"
         else:
