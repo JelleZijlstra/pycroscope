@@ -119,6 +119,20 @@ class TestImport(TestNameCheckVisitorBase):
 
 
 class TestDisallowedImport(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_module_attributes(self):
+        import email
+        import email as mail
+        import getopt  # E: disallowed_import
+
+        print(email.message_from_string)  # E: disallowed_import
+        print(mail.message_from_bytes, getopt.GetoptError)
+
+        def capybara():
+            alias = mail
+            print(alias.message_from_string)  # E: disallowed_import
+            print(alias.message_from_bytes)
+
     @assert_passes()
     def test_top_level(self):
         import getopt  # E: disallowed_import
@@ -141,6 +155,7 @@ class TestDisallowedImport(TestNameCheckVisitorBase):
         from email.quoprimime import unquote  # E: disallowed_import
         from xml.etree import ElementTree  # E: disallowed_import
 
+        print(email.quoprimime)  # E: disallowed_import
         print(email, unquote, ElementTree)
 
         def capybara():
