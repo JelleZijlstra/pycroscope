@@ -1111,6 +1111,38 @@ def test_intersection_get_type_value_simplifies() -> None:
     assert inters.get_type_value(CTX) == SubclassValue(TypedValue(str))
 
 
+def test_unite_values_single_value() -> None:
+    hash_calls: list[TypedValue] = []
+
+    class CountingValue(TypedValue):
+        def __hash__(self) -> int:
+            hash_calls.append(self)
+            return super().__hash__()
+
+    val = CountingValue(int)
+    assert value.unite_values(val) is val
+    assert not hash_calls
+    assert value.unite_values(val, val) is val
+    assert hash_calls
+
+
+def test_unite_values_single_value_normalization() -> None:
+    metadata = [TypeIsExtension(TypedValue(int))]
+    annotated = AnnotatedValue(TypedValue(int), metadata)
+    assert value.unite_values(annotated) is annotated
+    unreachable = AnyValue(AnySource.unreachable)
+    assert value.unite_values(unreachable) == unreachable
+    assert value.unite_values(AnnotatedValue(unreachable, metadata)) == unreachable
+
+    assert value.unite_values(NO_RETURN_VALUE) is NO_RETURN_VALUE
+    union = MultiValuedValue([TypedValue(int), TypedValue(int)])
+    assert value.unite_values(union) == TypedValue(int)
+    union = MultiValuedValue([TypedValue(int), TypedValue(str)])
+    assert value.unite_values(AnnotatedValue(union, metadata)) == MultiValuedValue(
+        [annotated, AnnotatedValue(TypedValue(str), metadata)]
+    )
+
+
 def test_union_get_type_value_uses_unite_values() -> None:
     union = MultiValuedValue([KnownValue(True), KnownValue(False)])
     assert union.get_type_value(CTX) == KnownValue(bool)
