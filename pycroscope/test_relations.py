@@ -1,5 +1,6 @@
 # static analysis: ignore
 from types import NoneType
+from typing import TypeVar
 
 from pycroscope.analysis_lib import override
 from pycroscope.checker import Checker
@@ -9,10 +10,14 @@ from pycroscope.test_node_visitor import assert_passes, skip_before
 from pycroscope.value import (
     AnySource,
     AnyValue,
+    CanAssignError,
     GenericValue,
     KnownValue,
+    LowerBound,
     MultiValuedValue,
     TypedValue,
+    TypeVarParam,
+    TypeVarValue,
     class_owner_from_key,
 )
 
@@ -462,3 +467,47 @@ class TestOverlapping(TestNameCheckVisitorBase):
         takes_int_overlap(maybe_int)
         takes_int_overlap(maybe_text)  # E: incompatible_argument
         takes_int_overlap(maybe_any)
+
+
+def test_identical_unhashable_union_member() -> None:
+    calls = []
+
+    class Message:
+        def __init__(self, number: int) -> None:
+            self.number = number
+
+        def __eq__(self, other: object) -> bool:
+            calls.append("eq")
+            return isinstance(other, Message) and self.number == other.number
+
+        def __repr__(self) -> str:
+            calls.append("repr")
+            return f"Message({self.number})"
+
+    checker = Checker()
+    messages = [Message(i) for i in range(20)]
+    union = MultiValuedValue(map(KnownValue, messages))
+    for message in messages:
+        assert (
+            has_relation(union, KnownValue(message), Relation.ASSIGNABLE, checker) == {}
+        )
+    assert not calls
+
+    assert has_relation(union, KnownValue(Message(1)), Relation.SUBTYPE, checker) == {}
+    assert isinstance(
+        has_relation(union, KnownValue(Message(20)), Relation.ASSIGNABLE, checker),
+        CanAssignError,
+    )
+
+
+def test_literal_union_bounds() -> None:
+    checker = Checker()
+    param = TypeVarParam(TypeVar("T"), owner=None)
+    union = MultiValuedValue([TypeVarValue(param), KnownValue(1)])
+    assert (
+        has_relation(union, KnownValue(1), Relation.ASSIGNABLE, checker, (param,)) == {}
+    )
+    other = KnownValue(True)
+    assert has_relation(union, other, Relation.ASSIGNABLE, checker, (param,)) == {
+        param: (LowerBound(param, other),)
+    }

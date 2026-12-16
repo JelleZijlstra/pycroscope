@@ -193,6 +193,47 @@ class TestOperators(TestNameCheckVisitorBase):
             assert_is_value(ha + x, AnyValue(AnySource.from_another))
             assert_type(HasBoth() + HasBoth(), HasBoth)
 
+    @assert_passes(run_in_both_module_modes=True)
+    def test_reflected_union(self):
+        from typing import Any, Literal
+
+        from typing_extensions import assert_type, deprecated
+
+        class Left:
+            def __add__(self, other: object) -> str:
+                raise NotImplementedError
+
+        class Right:
+            @deprecated("old")
+            def __radd__(self, other: object) -> Any:
+                raise NotImplementedError
+
+        class Other:
+            def __radd__(self, other: object) -> int:
+                raise NotImplementedError
+
+        def f(left: Left, numbers: Literal[1, 2, 3], mixed: Other | Right, x: Any):
+            assert_type(left + numbers, str)
+            assert_type(left + mixed, str)  # E: deprecated
+            assert_type(left + x, Any)
+            "a" + numbers  # E: unsupported_operation
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_reflected_union_fallback(self):
+        from typing_extensions import assert_type
+
+        class A:
+            def __radd__(self, other: object) -> int:
+                raise NotImplementedError
+
+        class B:
+            def __radd__(self, other: object) -> str:
+                raise NotImplementedError
+
+        def f(left: object, right: A | B, bad: A | None):
+            assert_type(left + right, int | str)
+            left + bad  # E: unsupported_operation
+
     @assert_passes()
     def test_unsupported_unary_op(self):
         def capybara():

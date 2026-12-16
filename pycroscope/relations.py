@@ -734,6 +734,20 @@ def _has_relation_impl(
         if isinstance(right, MultiValuedValue):
             return _has_relation_union(left, right.vals, relation_ctx)
         else:
+            # An identical literal contributes an empty bounds map, so the
+            # intersection cannot retain any bounds. Avoid comparing and
+            # formatting potentially expensive objects for the other arms.
+            # Functions can instead be checked as callables below.
+            if (
+                isinstance(right, KnownValue)
+                and right is original_right
+                and not isinstance(right.val, FunctionType)
+                and any(
+                    isinstance(val, KnownValue) and val.val is right.val
+                    for val in left.vals
+                )
+            ):
+                return {}
             # right is a subtype if it's a subtype of any of the members
             bounds_maps = []
             errors = []
