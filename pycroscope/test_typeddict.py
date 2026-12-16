@@ -707,29 +707,32 @@ class TestTypedDict(TestNameCheckVisitorBase):
     def test_required_fields(self):
         from typing import TypedDict
 
+        from typing_extensions import TypedDict as TETypedDict
+
         def f() -> None:
             TypedDict("A")  # E: incompatible_call
             TypedDict("B", None)  # E: incompatible_argument
             TypedDict("C", {})
+            TypedDict("D", x=int)  # E: incompatible_call
+            TETypedDict("A")  # E: incompatible_call
+            TETypedDict("B", None)  # E: incompatible_argument
+            TETypedDict("C", {})
+            TETypedDict("D", x=int)  # E: incompatible_call
 
     @only_before((3, 15))
     @assert_passes(run_in_both_module_modes=True)
     def test_optional_fields(self):
         from typing import TypedDict
 
-        def f() -> None:
-            TypedDict("A")
-            TypedDict("B", None)
-            TypedDict("C", {})
-
-    @assert_passes(run_in_both_module_modes=True)
-    def test_extensions_optional_fields(self):
-        from typing_extensions import TypedDict
+        from typing_extensions import TypedDict as TETypedDict
 
         def f() -> None:
             TypedDict("A")
             TypedDict("B", None)
             TypedDict("C", {})
+            TETypedDict("A")
+            TETypedDict("B", None)
+            TETypedDict("C", {})
 
     @assert_passes()
     def test_functional_syntax_validation(self):
@@ -800,6 +803,7 @@ class TestTypedDict(TestNameCheckVisitorBase):
             print(generic_movie)
             return movie["director"]["name"]
 
+    @only_before((3, 15))
     @pytest.mark.filterwarnings(
         "ignore:The kwargs-based syntax for TypedDict definitions is deprecated.*:"
         "DeprecationWarning"

@@ -4148,7 +4148,7 @@ def get_default_argspecs() -> dict[object, ConcreteSignature]:
         except AttributeError:
             pass
         else:
-            if mod is typing and sys.version_info >= (3, 15):
+            if sys.version_info >= (3, 15):
                 fields_param = SigParameter(
                     "fields", _POS_ONLY, annotation=TypedValue(dict)
                 )
