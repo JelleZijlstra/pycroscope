@@ -3808,6 +3808,38 @@ class TestIterationTarget(TestNameCheckVisitorBase):
             )
 
     @skip_before((3, 15))
+    def test_starred_comprehensions(self):
+        self.assert_passes("""
+            from collections.abc import Iterator
+            from typing import Literal, assert_type
+
+            def flatten(rows: list[list[int]]) -> None:
+                for item in [*row for row in rows]:
+                    assert_type(item, int)
+                for item in {*row for row in rows}:
+                    assert_type(item, int)
+                for item in (*row for row in rows):
+                    assert_type(item, int)
+                fixed = [*row for row in ((1, 2), (3,))]
+                assert_type(fixed[2], Literal[3])
+
+            def bad_list(rows: list[list[int]]) -> list[str]:
+                return [*row for row in rows]  # E: incompatible_return_value
+
+            def bad_set(rows: list[list[int]]) -> set[str]:
+                return {*row for row in rows}  # E: incompatible_return_value
+
+            def bad_generator(rows: list[list[int]]) -> Iterator[str]:
+                return (*row for row in rows)  # E: incompatible_return_value
+
+            def invalid(numbers: list[int], nested: list[list[list[int]]]) -> None:
+                [*n for n in numbers]  # E: unsupported_operation
+                {*n for n in numbers}  # E: unsupported_operation
+                next((*n for n in numbers))  # E: unsupported_operation
+                {*row for row in nested}  # E: unhashable_key
+        """)
+
+    @skip_before((3, 15))
     def test_dict_comprehension_unpacking(self):
         self.assert_passes("""
             from typing import Literal, assert_type

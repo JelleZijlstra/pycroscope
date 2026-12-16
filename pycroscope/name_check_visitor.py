@@ -9844,7 +9844,11 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                         for val in iterable_type:
                             self.visit_comprehension(generator, iterable_type=val)
                             with override(self, "in_comprehension_body", True):
-                                elts.append((False, self.visit(node.elt)))
+                                elts.extend(
+                                    self._sequence_members(
+                                        self.visit(node.elt), typ, node.elt
+                                    )
+                                )
                     finally:
                         self.node_context.contexts.pop()
                     return SequenceValue(typ, elts)
@@ -9892,18 +9896,8 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             )
 
         with override(self, "in_comprehension_body", True):
-            initializer = self.visit(node.elt)
-
-            if typ is set:
-                hashability = check_hashability(initializer, self)
-                if isinstance(hashability, CanAssignError):
-                    self._show_error_if_checking(
-                        node.elt,
-                        "Set member is not hashable",
-                        ErrorCode.unhashable_key,
-                        detail=str(hashability),
-                    )
-                    initializer = AnyValue(AnySource.error)
+            members = self._sequence_members(self.visit(node.elt), typ, node.elt)
+            initializer = unite_values(*(value for _, value in members))
 
         if typ is types.GeneratorType:
             return GenericValue(typ, [initializer, KnownValue(None), KnownValue(None)])
@@ -10234,57 +10228,48 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     ) -> Value:
         values = []
         for i, elt in enumerate(elts):
-            if (
-                isinstance(elt, PartialValue)
-                and elt.operation is PartialValueOperation.UNPACK
-            ):
-                vals = concrete_values_from_iterable(elt.root, self)
-                if isinstance(vals, CanAssignError):
-                    self.show_error(
-                        elt.node,
-                        f"{elt.root} is not iterable",
-                        ErrorCode.unsupported_operation,
-                        detail=str(vals),
-                    )
-                    new_vals = [(True, AnyValue(AnySource.error))]
-                elif isinstance(vals, Value):
-                    # single value
-                    new_vals = [(True, vals)]
-                else:
-                    new_vals = [(False, val) for val in vals]
-                if typ is set:
-                    for _, val in new_vals:
-                        hashability = check_hashability(val, self)
-                        if isinstance(hashability, CanAssignError):
-                            if elt_nodes:
-                                error_node = elt_nodes[i]
-                            else:
-                                error_node = node
-                            self._show_error_if_checking(
-                                error_node,
-                                "Set element is not hashable",
-                                ErrorCode.unhashable_key,
-                                detail=str(hashability),
-                            )
-
-                values += new_vals
-            else:
-                if typ is set:
-                    hashability = check_hashability(elt, self)
-                    if isinstance(hashability, CanAssignError):
-                        if elt_nodes:
-                            error_node = elt_nodes[i]
-                        else:
-                            error_node = node
-                        self._show_error_if_checking(
-                            error_node,
-                            "Set element is not hashable",
-                            ErrorCode.unhashable_key,
-                            detail=str(hashability),
-                        )
-                values.append((False, elt))
-
+            elt_node = elt_nodes[i] if elt_nodes else node
+            values.extend(self._sequence_members(elt, typ, elt_node))
         return SequenceValue.make_or_known(typ, values)
+
+    def _sequence_members(
+        self, elt: Value, typ: type, node: ast.AST
+    ) -> list[tuple[bool, Value]]:
+        members: list[tuple[bool, Value]]
+        if (
+            isinstance(elt, PartialValue)
+            and elt.operation is PartialValueOperation.UNPACK
+        ):
+            vals = concrete_values_from_iterable(elt.root, self)
+            if isinstance(vals, CanAssignError):
+                self._show_error_if_checking(
+                    elt.node,
+                    f"{elt.root} is not iterable",
+                    ErrorCode.unsupported_operation,
+                    detail=str(vals),
+                )
+                members = [(True, AnyValue(AnySource.error))]
+            elif isinstance(vals, Value):
+                members = [(True, vals)]
+            else:
+                members = [(False, val) for val in vals]
+        else:
+            members = [(False, elt)]
+        if typ is set:
+            checked: list[tuple[bool, Value]] = []
+            for is_many, val in members:
+                hashability = check_hashability(val, self)
+                if isinstance(hashability, CanAssignError):
+                    self._show_error_if_checking(
+                        node,
+                        "Set element is not hashable",
+                        ErrorCode.unhashable_key,
+                        detail=str(hashability),
+                    )
+                    val = AnyValue(AnySource.error)
+                checked.append((is_many, val))
+            return checked
+        return members
 
     # Operations
 
