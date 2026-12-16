@@ -47,6 +47,125 @@ class TestAsynqBase(TestNameCheckVisitorBase):
 
 class TestImpureAsyncCalls(TestAsynqBase):
     @assert_passes()
+    def test_native_scopes(self):
+        from asynq import asynq
+
+        from pycroscope.asynq_tests import ClassWithAsync
+
+        @asynq()
+        def fetch():
+            return 1
+
+        async def outer():
+            def inner():
+                return fetch()
+
+            callback = lambda: fetch()
+            ClassWithAsync().get()
+            fetch()  # E: impure_async_call
+            return inner(), callback(), await fetch.asyncio()
+
+        def sync():
+            async def nested():
+                return fetch()  # E: impure_async_call
+
+            return nested, fetch()
+
+    def test_native_replacement(self):
+        code = """
+from asynq import asynq
+
+class Capybara:
+    @asynq()
+    def render(self, *, count):
+        return []
+
+    async def tree(self):
+        items = []
+        items += self.render(count=1)
+        return items
+"""
+        self.assert_is_changed(
+            code, code.replace("self.render(", "await self.render.asyncio(")
+        )
+
+    @assert_passes()
+    def test_union_and_never(self):
+        from typing import NoReturn, Union
+
+        from asynq import asynq
+
+        class A:
+            @asynq()
+            def render(self):
+                return []
+
+        class B:
+            @asynq()
+            def render(self):
+                return []
+
+        class C:
+            def render(self):
+                return []
+
+        def never() -> NoReturn:
+            raise Exception()
+
+        @asynq()
+        def tree(obj: Union[A, B]):
+            never().render()
+            return obj.render()  # E: impure_async_call
+
+        async def native(obj: Union[A, B], mixed: Union[A, C]):
+            obj.render()  # E: impure_async_call
+            mixed.render()  # E: impure_async_call
+            return await obj.render.asyncio()
+
+    def test_union_replacements(self):
+        code = """
+from asynq import asynq
+
+@asynq()
+def first():
+    return 1
+
+@asynq()
+def second():
+    return 2
+
+async def outer(flag: bool):
+    fn = first if flag else second
+
+    @asynq()
+    def inner():
+        return fn()
+
+    return inner, fn()
+"""
+        expected = code.replace("return fn()", "return (yield fn.asynq())").replace(
+            "inner, fn()", "inner, (await fn.asyncio())"
+        )
+        self.assert_is_changed(code, expected, repeat=True)
+
+    def test_mixed_union_no_fix(self):
+        code = """
+from asynq import asynq
+
+@asynq()
+def fetch():
+    return 1
+
+def sync():
+    return 2
+
+async def run(flag: bool):
+    fn = fetch if flag else sync
+    return fn()
+"""
+        self.assert_is_changed(code, code)
+
+    @assert_passes()
     def test_async_instance_method_asynq_binds_receiver(self):
         from asynq import asynq, result
 

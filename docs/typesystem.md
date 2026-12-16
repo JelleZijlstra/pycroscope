@@ -79,6 +79,11 @@ The `@asynq()` callable in the [asynq](https://www.github.com/quora/asynq) frame
 
 The `AsynqCallable` special form is similar to `Callable`, but describes a callable with an extra `.asynq()` attribute.
 
+The `impure_async_call` check flags synchronous calls to these functions inside
+`async def` and `@asynq()` functions. Use `await fn.asyncio(...)` in the former
+and `yield fn.asynq(...)` in the latter. If only some possible callees are
+`asynq` functions, pycroscope warns without suggesting an automatic edit.
+
 For example, this construct can be used to implement the `asynq.tools.amap` helper function:
 
 ```python

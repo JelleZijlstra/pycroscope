@@ -73,6 +73,7 @@ class AsynqChecker:
         init=False, default=AsyncFunctionKind.non_async
     )
     is_classmethod: bool = field(init=False, default=False)
+    is_native_async: bool = field(init=False, default=False)
 
     # Functions called from test_scope itself
 
@@ -82,6 +83,7 @@ class AsynqChecker:
         name: str,
         async_kind: AsyncFunctionKind = AsyncFunctionKind.non_async,
         is_classmethod: bool = False,
+        is_native_async: bool = False,
     ) -> Generator[None]:
         """Sets the current function name for async data collection."""
         # Override current_func_name only if this is the outermost function, so that data access
@@ -90,9 +92,11 @@ class AsynqChecker:
         with (
             override(self, "current_async_kind", async_kind),
             override(self, "is_classmethod", is_classmethod),
+            override(self, "is_native_async", is_native_async),
         ):
             if (
                 self.current_func_name is None
+                or is_native_async
                 or async_kind != AsyncFunctionKind.non_async
             ):
                 with override(self, "current_func_name", name):
@@ -104,16 +108,25 @@ class AsynqChecker:
         if not self.should_perform_async_checks():
             return
         if is_impure_async_fn(value):
-            func_node = ast.Attribute(value=node.func, attr="asynq")
+            attr = "asyncio" if self.is_native_async else "asynq"
+            if not is_impure_async_fn(value, require_attr=attr):
+                self._show_impure_async_error(node)
+                return
+            func_node = ast.Attribute(value=node.func, attr=attr)
             call_node = replace_func_on_call_node(node, func_node)
-            replacement_node = ast.Yield(value=call_node)
+            replacement_node = (
+                ast.Await(value=call_node)
+                if self.is_native_async
+                else ast.Yield(value=call_node)
+            )
             self._show_impure_async_error(
                 node,
-                replacement_call=get_pure_async_equivalent(value),
+                replacement_call=get_pure_async_equivalent(value, attr),
                 replacement_node=replacement_node,
             )
         elif (
             isinstance(value, UnboundMethodValue)
+            and not self.is_native_async
             and value.secondary_attr_name is None
             and isinstance(value.composite.value, TypedValue)
         ):
@@ -140,7 +153,7 @@ class AsynqChecker:
             )
 
     def should_perform_async_checks(self) -> bool:
-        if self.current_async_kind in (
+        if self.is_native_async or self.current_async_kind in (
             AsyncFunctionKind.normal,
             AsyncFunctionKind.pure,
         ):
@@ -170,10 +183,11 @@ class AsynqChecker:
         replacement_node: ast.AST | None = None,
     ) -> None:
         if replacement_call is None:
-            message = "impure async call (you should yield it)"
+            message = "impure async call"
         else:
-            message = f"impure async call (you should yield {replacement_call})"
-        if self.current_async_kind not in (
+            op = "await" if self.is_native_async else "yield"
+            message = f"impure async call (you should {op} {replacement_call})"
+        if not self.is_native_async and self.current_async_kind not in (
             AsyncFunctionKind.normal,
             AsyncFunctionKind.pure,
         ):
@@ -188,30 +202,36 @@ class AsynqChecker:
         )
 
 
-def is_impure_async_fn(value: Value) -> bool:
+def is_impure_async_fn(value: Value, *, require_attr: str | None = None) -> bool:
     """Returns whether the given Value is an impure async call.
 
-    This can be used to detect places where async functions are called synchronously.
+    For diagnostics, any impure branch is enough. For a fix, every union
+    branch must be impure and provide the requested attribute.
 
     """
     if asynq is None:
         return False
     value = replace_fallback(value)
     if isinstance(value, MultiValuedValue):
-        return any(is_impure_async_fn(subval) for subval in value.vals)
+        if require_attr is None:
+            return any(is_impure_async_fn(subval) for subval in value.vals)
+        return bool(value.vals) and all(
+            is_impure_async_fn(subval, require_attr=require_attr)
+            for subval in value.vals
+        )
     if isinstance(value, IntersectionValue):
-        return any(is_impure_async_fn(subval) for subval in value.vals)
-    return _is_impure_async_simple(value)
+        return any(
+            is_impure_async_fn(subval, require_attr=require_attr)
+            for subval in value.vals
+        )
+    return _is_impure_async_simple(value, require_attr)
 
 
-def _is_impure_async_simple(value: SimpleType) -> bool:
+def _is_impure_async_simple(value: SimpleType, require_attr: str | None) -> bool:
     if isinstance(value, KnownValue):
-        return is_async_fn(value.val) and not asynq.is_pure_async_fn(value.val)
+        method = value.val
     elif isinstance(value, UnboundMethodValue):
         method = value.get_method()
-        if method is None:
-            return False
-        return is_async_fn(method) and not asynq.is_pure_async_fn(method)
     elif isinstance(
         value,
         (
@@ -228,32 +248,35 @@ def _is_impure_async_simple(value: SimpleType) -> bool:
         return False
     else:
         assert_never(value)
+    return (
+        is_async_fn(method)
+        and not asynq.is_pure_async_fn(method)
+        and (require_attr is None or safe_hasattr(method, require_attr))
+    )
 
 
-def get_pure_async_equivalent(value: Value) -> str:
+def get_pure_async_equivalent(value: Value, attr: str = "asynq") -> str:
     """Returns the pure-async equivalent of an async function."""
     assert is_impure_async_fn(value), f"{value} is not an impure async function"
     value = replace_fallback(value)
     if isinstance(value, MultiValuedValue):
         impure_vals = [subval for subval in value.vals if is_impure_async_fn(subval)]
         if len(impure_vals) == 1:
-            return get_pure_async_equivalent(impure_vals[0])
-        raise AssertionError(
-            f"cannot get pure async equivalent of ambiguous value {value}"
-        )
+            return get_pure_async_equivalent(impure_vals[0], attr)
+        return f"<function>.{attr}"
     if isinstance(value, IntersectionValue):
         for subval in value.vals:
             if is_impure_async_fn(subval):
-                return get_pure_async_equivalent(subval)
+                return get_pure_async_equivalent(subval, attr)
         raise AssertionError(f"cannot get pure async equivalent of {value}")
     if isinstance(value, KnownValue):
-        return f"{_stringify_obj(value.val)}.asynq"
+        return f"{_stringify_obj(value.val)}.{attr}"
     if isinstance(value, UnboundMethodValue):
         return _stringify_async_fn(
             UnboundMethodValue(
                 value.attr_name,
                 value.composite,
-                "asynq",
+                attr,
                 typevars=value.typevars,
                 owner=value.owner,
             )
