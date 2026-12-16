@@ -59,6 +59,46 @@ class TestRuntime(TestNameCheckVisitorBase):
             deprecated_overload(1)  # E: deprecated
             deprecated_overload("x")
 
+    @assert_passes(run_in_both_module_modes=True)
+    def test_overload_matched_through_any(self):
+        from typing import overload
+
+        from typing_extensions import assert_type, deprecated
+
+        @overload
+        def overloaded(x: int) -> str: ...
+
+        @overload
+        @deprecated("str support is deprecated")
+        def overloaded(x: str) -> str: ...
+
+        def overloaded(x):
+            return str(x)
+
+        def capybara(unannotated):
+            assert_type(overloaded(unannotated), str)
+            overloaded("x")  # E: deprecated
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_first_overload_deprecated_through_any(self):
+        from typing import overload
+
+        from typing_extensions import deprecated
+
+        @overload
+        @deprecated("int support is deprecated")
+        def overloaded(x: int) -> str: ...
+
+        @overload
+        def overloaded(x: str) -> str: ...
+
+        def overloaded(x):
+            return str(x)
+
+        def capybara(unannotated):
+            overloaded(unannotated)  # E: deprecated
+            overloaded("x")
+
     @assert_passes()
     def test_typing_extensions_deprecated_overload(self):
         from typing import overload
