@@ -17757,7 +17757,7 @@ def build_stacked_scopes(
         for key, value in module.__dict__.items():
             # Let the import visitor bind the imported value. A lazy proxy from
             # the module dictionary would take precedence over that value.
-            if sys.version_info >= (3, 15) and isinstance(value, types.LazyImportType):
+            if sys.version_info >= (3, 15) and type(value) is types.LazyImportType:
                 continue
             expr = annotation_expr_from_annotations(
                 annotations, key, globals=module.__dict__

@@ -35,6 +35,15 @@ class TestImport(TestNameCheckVisitorBase):
             run_in_both_module_modes=True,
         )
 
+    @assert_passes(run_in_both_module_modes=True)
+    def test_dead_proxy_global(self):
+        import gc
+        import weakref
+        from types import ModuleType
+
+        dead = weakref.proxy(ModuleType("target"))
+        gc.collect()
+
     @assert_passes()
     def test_import(self):
         import pycroscope as P
