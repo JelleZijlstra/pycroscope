@@ -1477,6 +1477,40 @@ class TestSequenceGetItem(TestNameCheckVisitorBase):
             assert_type(mt[:], tuple)
 
 
+class TestDictKeys(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_protocol_inference(self):
+        from typing import Iterable, Protocol, TypeVar
+
+        from typing_extensions import assert_type
+
+        K = TypeVar("K", covariant=True)
+
+        class HasKeys(Protocol[K]):
+            def keys(self) -> Iterable[K]: ...
+
+        def first(data: HasKeys[K]) -> K:
+            return next(iter(data.keys()))
+
+        def f(data: dict[int, str]) -> None:
+            assert_type(first(data), int)
+
+    @skip_before((3, 15))
+    @assert_passes(run_in_both_module_modes=True)
+    def test_frozendict(self):
+        from collections import OrderedDict
+        from typing import assert_type
+
+        def freeze(
+            data: dict[str, int],
+            numbers: dict[int, str],
+            ordered: OrderedDict[int, bytes],
+        ) -> None:
+            assert_type(frozendict(data), frozendict[str, int])
+            assert_type(frozendict(numbers), frozendict[int, str])
+            assert_type(frozendict(ordered), frozendict[int, bytes])
+
+
 class TestDictGetItem(TestNameCheckVisitorBase):
     @assert_passes()
     def test_unhashable(self):

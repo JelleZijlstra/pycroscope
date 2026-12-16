@@ -3223,6 +3223,12 @@ def get_default_argspecs() -> dict[object, ConcreteSignature]:
                 return_annotation=AnyValue(AnySource.inference),
             )
         )
+    key_type = TypeVarValue(TypeVarParam(K, owner=None))
+    value_type = TypeVarValue(TypeVarParam(V, owner=None))
+    dict_self = SigParameter(
+        "self", _POS_ONLY, annotation=GenericValue(dict, [key_type, value_type])
+    )
+    keys_view = GenericValue(collections.abc.KeysView, [key_type])
     signatures += [
         # pycroscope helpers
         Signature.make(
@@ -3605,23 +3611,10 @@ def get_default_argspecs() -> dict[object, ConcreteSignature]:
             ]
         ),
         Signature.make(
-            [
-                SigParameter(
-                    "self",
-                    _POS_ONLY,
-                    annotation=GenericValue(
-                        dict,
-                        [
-                            TypeVarValue(TypeVarParam(K, owner=None)),
-                            TypeVarValue(TypeVarParam(V, owner=None)),
-                        ],
-                    ),
-                ),
-                SigParameter("k", _POS_ONLY),
-            ],
+            [dict_self, SigParameter("k", _POS_ONLY)],
             callable=dict.__getitem__,
             impl=_dict_getitem_impl,
-            return_annotation=TypeVarValue(TypeVarParam(V, owner=None)),
+            return_annotation=value_type,
         ),
         Signature.make(
             [
@@ -3714,7 +3707,8 @@ def get_default_argspecs() -> dict[object, ConcreteSignature]:
         # typeshed support. In the stubs these return instances of a private class
         # that doesn't exist in reality.
         Signature.make(
-            [SigParameter("self", _POS_ONLY, annotation=TypedValue(dict))],
+            [dict_self],
+            return_annotation=keys_view,
             callable=dict.keys,
             impl=_dict_keys_impl,
         ),
@@ -3729,7 +3723,8 @@ def get_default_argspecs() -> dict[object, ConcreteSignature]:
             impl=_dict_items_impl,
         ),
         Signature.make(
-            [SigParameter("self", _POS_ONLY, annotation=TypedValue(dict))],
+            [dict_self],
+            return_annotation=keys_view,
             callable=collections.OrderedDict.keys,
             impl=_dict_keys_impl,
         ),
