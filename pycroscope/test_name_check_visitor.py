@@ -3807,6 +3807,19 @@ class TestIterationTarget(TestNameCheckVisitorBase):
                 ),
             )
 
+    @skip_before((3, 15))
+    def test_dict_comprehension_unpacking(self):
+        self.assert_passes("""
+            from typing import Literal, assert_type
+
+            def f(mappings: list[dict[str, int]], numbers: list[int]) -> None:
+                merged = {**mapping for mapping in mappings}
+                assert_type(merged["key"], int)
+                fixed = {**mapping for mapping in ({"a": 1}, {"b": 2})}
+                assert_type(fixed["a"], Literal[1])
+                {**number for number in numbers}  # E: unsupported_operation
+        """)
+
     @assert_passes()
     def test_maybe_empty(self):
         from typing_extensions import Literal

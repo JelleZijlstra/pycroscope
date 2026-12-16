@@ -9827,8 +9827,13 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                             with override(self, "in_comprehension_body", True):
                                 # PEP 572 mandates that the key be evaluated first.
                                 key = self.visit(node.key)
-                                value = self.visit(node.value)
-                                items.append(KVPair(key, value))
+                                if node.value is None:
+                                    pairs = self._unpack_mapping(node.key, key)
+                                    if pairs is None:
+                                        return TypedValue(dict)
+                                    items.extend(pairs)
+                                else:
+                                    items.append(KVPair(key, self.visit(node.value)))
                     finally:
                         self.node_context.contexts.pop()
                     return DictIncompleteValue(typ, items)
@@ -9864,6 +9869,13 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         if isinstance(node, ast.DictComp):
             with override(self, "in_comprehension_body", True):
                 key_value = self.visit(node.key)
+                if node.value is None:
+                    pairs = self._unpack_mapping(node.key, key_value)
+                    if pairs is None:
+                        return TypedValue(dict)
+                    return DictIncompleteValue(
+                        dict, [replace(pair, is_required=False) for pair in pairs]
+                    )
                 value_value = self.visit(node.value)
 
                 hashability = check_hashability(key_value, self)
@@ -10058,6 +10070,18 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         else:
             return val is not UNINITIALIZED_VALUE
 
+    def _unpack_mapping(self, node: ast.expr, value: Value) -> Sequence[KVPair] | None:
+        pairs = kv_pairs_from_mapping(value, self)
+        if isinstance(pairs, CanAssignError):
+            self._show_error_if_checking(
+                node,
+                f"{value} is not a mapping",
+                ErrorCode.unsupported_operation,
+                detail=str(pairs),
+            )
+            return None
+        return pairs
+
     def visit_Dict(self, node: ast.Dict) -> Value:
         ret = {}
         all_pairs: list[KVPair] = []
@@ -10067,14 +10091,8 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             # ** unpacking
             if key_node is None:
                 has_non_literal = True
-                new_pairs = kv_pairs_from_mapping(value_val, self)
-                if isinstance(new_pairs, CanAssignError):
-                    self._show_error_if_checking(
-                        value_node,
-                        f"{value_val} is not a mapping",
-                        ErrorCode.unsupported_operation,
-                        detail=str(new_pairs),
-                    )
+                new_pairs = self._unpack_mapping(value_node, value_val)
+                if new_pairs is None:
                     return TypedValue(dict)
                 all_pairs += new_pairs
                 continue
