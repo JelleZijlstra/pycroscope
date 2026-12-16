@@ -7,6 +7,18 @@ pycroscope is a package for Python static analysis.
 # ignore unused import errors
 # flake8: noqa
 
+from .find_unused import used as used
+from .value import (
+    assert_is_value as assert_is_value,
+    dump_value as dump_value,
+    get_mro as get_mro,
+)
+
+# Resolve value before binding lazy submodule imports on the package. Otherwise
+# dataclasses can follow a qualified annotation into signature while value is
+# still initializing.
+used(assert_is_value)
+
 from . import (
     analysis_lib,
     annotated_types,
@@ -45,16 +57,13 @@ from . import (
     regex_check,
     yield_checker,
 )
-from .find_unused import used as used
-from .value import (
-    assert_is_value as assert_is_value,
-    dump_value as dump_value,
-    get_mro as get_mro,
-)
+
+# Load modules that register options even when imports are lazy.
+used(arg_spec)
+used(asynq_checker)
 
 # Exposed as APIs
 used(ast_annotator)
-used(assert_is_value)
 used(dump_value)
 used(get_mro)
 used(extensions.LiteralOnly)
