@@ -3105,7 +3105,8 @@ class OverloadedSignature:
                 and not union_and_any_rets
                 and clean_ret is None
             ):
-                rets = any_rets
+                # All matches agree, so only the first determines deprecation.
+                rets = any_rets[:1]
             else:
                 return AnyValue(AnySource.multiple_overload_matches)
         elif union_rets:
