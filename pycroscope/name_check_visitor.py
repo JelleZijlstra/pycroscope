@@ -990,7 +990,9 @@ class DisallowCallsToDunders(StringSequenceOption):
 class DisallowedImports(StringSequenceOption):
     """List of imports that will trigger an error.
 
-    Entries may be top-level modules (e.g., "os") or dotted submodule paths (e.g., "os.path").
+    Entries may name modules, submodules, or module attributes. For example,
+    "os.getcwd" forbids both `from os import getcwd` and `os.getcwd`, even
+    when `os` is imported under an alias.
 
     """
 
@@ -14571,6 +14573,12 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             return Composite(self.being_assigned, composite, node)
         elif isinstance(node.ctx, ast.Load):
             root_composite = self._get_locally_narrowed_composite(root_composite, node)
+            if self._is_checking():
+                module_name = self._imported_module_name(root_composite.value)
+                if module_name is not None:
+                    self.check_for_disallowed_import(
+                        node, f"{module_name}.{node.attr}", check_parents=False
+                    )
             paramspec_component = self._paramspec_component(
                 root_composite.value, node.attr
             )

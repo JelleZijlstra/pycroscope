@@ -19,5 +19,6 @@ known_attribute_hook = [
 disallowed_imports = [
     "getopt",
     "email.quoprimime",
+    "email.message_from_string",
     "xml",
 ]
