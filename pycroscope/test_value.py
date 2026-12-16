@@ -9,6 +9,7 @@ from collections import defaultdict
 from typing import Any, NewType, cast
 from unittest import mock
 
+import pytest
 from typing_extensions import Protocol, TypeVarTuple, runtime_checkable
 
 from . import tests, value
@@ -1109,6 +1110,41 @@ def test_intersection_get_type_value_simplifies() -> None:
     pred = value.PredicateValue(MinLen(1))
     inters = IntersectionValue((TypedValue(str), pred))
     assert inters.get_type_value(CTX) == SubclassValue(TypedValue(str))
+
+
+def test_unite_values_single_value() -> None:
+    hash_calls: list[TypedValue] = []
+
+    class CountingValue(TypedValue):
+        def __hash__(self) -> int:
+            hash_calls.append(self)
+            return super().__hash__()
+
+    val = CountingValue(int)
+    assert value.unite_values(val) is val
+    assert not hash_calls
+    assert value.unite_values(val, val) is val
+    assert hash_calls
+
+    with pytest.raises(AssertionError):
+        value.unite_values(cast(Any, None))
+
+
+def test_unite_values_single_value_normalization() -> None:
+    metadata = [KnownValue(1)]
+    annotated = AnnotatedValue(TypedValue(int), metadata)
+    assert value.unite_values(annotated) is annotated
+    unreachable = AnyValue(AnySource.unreachable)
+    assert value.unite_values(unreachable) == unreachable
+    assert value.unite_values(AnnotatedValue(unreachable, metadata)) == unreachable
+
+    assert value.unite_values(NO_RETURN_VALUE) is NO_RETURN_VALUE
+    union = MultiValuedValue([TypedValue(int), TypedValue(int)])
+    assert value.unite_values(union) == TypedValue(int)
+    union = MultiValuedValue([TypedValue(int), TypedValue(str)])
+    assert value.unite_values(AnnotatedValue(union, metadata)) == MultiValuedValue(
+        [annotated, AnnotatedValue(TypedValue(str), metadata)]
+    )
 
 
 def test_union_get_type_value_uses_unite_values() -> None:
