@@ -24,7 +24,7 @@ from .annotations import (
     type_from_runtime,
     type_generic_args_from_members,
 )
-from .arg_spec import ArgSpecCache, GenericBases
+from .arg_spec import ArgSpecCache, GenericBases, is_asynq_asyncio_method
 from .attributes import AttrContext, get_attribute
 from .extensions import get_overloads as get_runtime_overloads
 from .input_sig import assert_input_sig, coerce_paramspec_specialization_to_input_sig
@@ -2360,7 +2360,7 @@ class Checker:
                 return argspec.substitute_typevars(value.typevars)
             return argspec
         elif isinstance(value, UnboundMethodValue):
-            if value.secondary_attr_name == "asynq":
+            if value.secondary_attr_name == "asynq" or is_asynq_asyncio_method(value):
                 primary_value = dataclass_replace(value, secondary_attr_name=None)
                 primary_sig = self.signature_from_value(primary_value)
                 if primary_sig is not None:

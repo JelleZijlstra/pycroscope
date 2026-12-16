@@ -75,7 +75,9 @@ def takes_int_but_not_bool(x: Intersection[int, Not[bool]]) -> None:
 
 ### AsynqCallable
 
-The `@asynq()` callable in the [asynq](https://www.github.com/quora/asynq) framework produces a special callable that can either be called directly (producing a synchronous call) or through the special `.asynq()` attribute (producing an asynchronous call). The `AsynqCallable` special form is similar to `Callable`, but describes a callable with this extra `.asynq()` attribute.
+The `@asynq()` callable in the [asynq](https://www.github.com/quora/asynq) framework produces a special callable that can either be called directly (producing a synchronous call) or through the special `.asynq()` attribute (producing an asynchronous call). For decorated functions and methods returning `T`, pycroscope also checks `.asyncio()` against the same parameters and infers `Coroutine[Any, Any, T]`. Awaiting the call produces `T`.
+
+The `AsynqCallable` special form is similar to `Callable`, but describes a callable with an extra `.asynq()` attribute.
 
 For example, this construct can be used to implement the `asynq.tools.amap` helper function:
 

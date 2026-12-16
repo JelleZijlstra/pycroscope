@@ -272,6 +272,33 @@ class TestReturn(TestNameCheckVisitorBase):
             yield capybara.asynq(False)
 
 
+class TestAsyncio(TestNameCheckVisitorBase):
+    @assert_passes()
+    def test_asyncio(self):
+        from typing import Any, Coroutine
+
+        from asynq import asynq
+        from typing_extensions import assert_type
+
+        @asynq()
+        def capybara(arg: str) -> int:
+            return len(arg)
+
+        class Animal:
+            @asynq()
+            def name(self, index: int) -> str:
+                return str(index)
+
+        async def test(animal: Animal) -> None:
+            count = capybara.asyncio("abc")
+            assert_type(await assert_type(count, Coroutine[Any, Any, int]), int)
+            await capybara.asyncio(42)  # E: incompatible_argument
+
+            name = animal.name.asyncio(index=1)
+            assert_type(await assert_type(name, Coroutine[Any, Any, str]), str)
+            await animal.name.asyncio("abc")  # E: incompatible_argument
+
+
 class TestBindDecorator(TestNameCheckVisitorBase):
     @assert_passes()
     def test_l0(self):

@@ -104,6 +104,7 @@ from .value import (
     TypeVarTupleParam,
     TypeVarTupleValue,
     TypeVarValue,
+    UnboundMethodValue,
     Value,
     class_owner_from_key,
     get_namedtuple_field_annotation,
@@ -292,7 +293,7 @@ def with_implementation(fn: object, implementation_fn: Impl) -> Generator[None]:
 
 
 def is_dot_asynq_function(obj: Any) -> bool:
-    """Returns whether obj is the .asynq member on an async function."""
+    """Recognize the task and native coroutine entry points of an asynq function."""
     if asynq is None:
         return False
     try:
@@ -305,10 +306,17 @@ def is_dot_asynq_function(obj: Any) -> bool:
         return False
     if obj is self_obj:
         return False
-    if not is_async_fn(self_obj):
-        return False
+    return is_async_fn(self_obj) and safe_getattr(obj, "__name__", None) in (
+        "async",
+        "asynq",
+        "asyncio",
+    )
 
-    return getattr(obj, "__name__", None) in ("async", "asynq")
+
+def is_asynq_asyncio_method(value: UnboundMethodValue) -> bool:
+    return value.secondary_attr_name == "asyncio" and is_dot_asynq_function(
+        value.get_method()
+    )
 
 
 @dataclass(kw_only=True)

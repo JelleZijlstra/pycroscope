@@ -94,7 +94,13 @@ from .annotations import (
 
 if sys.version_info >= (3, 12):
     from .annotations import has_invalid_typevar_default_kind
-from .arg_spec import ArgSpecCache, IgnoredCallees, UnwrapClass, is_dot_asynq_function
+from .arg_spec import (
+    ArgSpecCache,
+    IgnoredCallees,
+    UnwrapClass,
+    is_asynq_asyncio_method,
+    is_dot_asynq_function,
+)
 from .asynq_checker import AsynqChecker
 from .boolability import Boolability, get_boolability
 from .checker import Checker, CheckerAttrContext
@@ -16077,16 +16083,18 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         if return_value is NO_RETURN_VALUE and node is not None:
             self._set_name_in_scope(LEAVES_SCOPE, node, AnyValue(AnySource.marker))
 
-        # for .asynq functions, we use the argspec for the underlying function, but that means
-        # that the return value is not wrapped in AsyncTask, so we do that manually here
+        # Both entry points use the underlying signature, so wrap the inferred result.
         if isinstance(callee_wrapped, KnownValue) and is_dot_asynq_function(
             callee_wrapped.val
         ):
+            if callee_wrapped.val.__name__ == "asyncio":
+                return make_coro_type(return_value)
             async_fn = callee_wrapped.val.__self__
             return AsyncTaskIncompleteValue(get_task_cls(async_fn), return_value)
-        elif isinstance(
-            callee_wrapped, UnboundMethodValue
-        ) and callee_wrapped.secondary_attr_name in ("async", "asynq"):
+        elif isinstance(callee_wrapped, UnboundMethodValue) and (
+            callee_wrapped.secondary_attr_name in ("async", "asynq")
+            or is_asynq_asyncio_method(callee_wrapped)
+        ):
             async_fn = callee_wrapped.get_method()
             primary_callee = dataclass_replace(callee_wrapped, secondary_attr_name=None)
             primary_sig = self.signature_from_value(primary_callee, node)
@@ -16099,6 +16107,8 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 local_return = self.get_local_return_value(primary_sig.signature)
             if local_return is not None:
                 return_value = local_return
+            if callee_wrapped.secondary_attr_name == "asyncio":
+                return make_coro_type(return_value)
             return AsyncTaskIncompleteValue(get_task_cls(async_fn), return_value)
         elif (
             asynq is not None
