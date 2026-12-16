@@ -1948,7 +1948,12 @@ def _has_relation_lazy_sequence(
             return CanAssignError(
                 f"Elements at {text} are not compatible", [can_assign]
             )
-        return _has_relation_lazy_sequence(a.slice_left(), b.slice_left(), relation_ctx)
+        remaining = _has_relation_lazy_sequence(
+            a.slice_left(), b.slice_left(), relation_ctx
+        )
+        if isinstance(remaining, CanAssignError):
+            return remaining
+        return unify_bounds_maps([can_assign, remaining])
 
     # Do both have a Single element on the right?
     if a[-1][0] is False and b[-1][0] is False:
@@ -1966,9 +1971,12 @@ def _has_relation_lazy_sequence(
             return CanAssignError(
                 f"Elements at {text} are not compatible", [can_assign]
             )
-        return _has_relation_lazy_sequence(
+        remaining = _has_relation_lazy_sequence(
             a.slice_right(), b.slice_right(), relation_ctx
         )
+        if isinstance(remaining, CanAssignError):
+            return remaining
+        return unify_bounds_maps([can_assign, remaining])
 
     # Do both have a Many on the left and also on the right?
     if a[0][0] is True and b[0][0] is True and a[-1][0] is True and b[-1][0] is True:

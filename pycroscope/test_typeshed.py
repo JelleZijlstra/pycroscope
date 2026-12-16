@@ -29,7 +29,7 @@ from .signature import OverloadedSignature, Signature, SigParameter
 from .test_arg_spec import ClassWithCall
 from .test_config import TEST_OPTIONS
 from .test_name_check_visitor import TestNameCheckVisitorBase
-from .test_node_visitor import assert_passes, only_before
+from .test_node_visitor import assert_passes, only_before, skip_before
 from .tests import make_simple_sequence
 from .typeshed import TypeshedFinder, TypeshedPath
 from .value import (
@@ -663,6 +663,19 @@ class TestBundledStubs(TestNameCheckVisitorBase):
 
 
 class TestConstructors(TestNameCheckVisitorBase):
+    @skip_before((3, 15))
+    @assert_passes(run_in_both_module_modes=True)
+    def test_frozendict_keywords(self):
+        from typing import assert_type
+
+        def freeze(data: dict[str, int], pairs: list[tuple[str, int]], x: int):
+            frozendict(x=1, y=2)
+            assert_type(frozendict(x=x), frozendict[str, int])
+            assert_type(frozendict(data, y=2), frozendict[str, int])
+            assert_type(frozendict(pairs, y=2), frozendict[str, int])
+            frozendict([("x", 1)], y=2)
+            frozendict(42, y=2)  # E: incompatible_argument
+
     @assert_passes()
     def test_init_new(self):
         def capybara():

@@ -1038,6 +1038,20 @@ class TestTypeVar(TestNameCheckVisitorBase):
 
 
 class TestSolve(TestNameCheckVisitorBase):
+    @skip_before((3, 11))
+    @assert_passes()
+    def test_infer_from_tuple_ends(self):
+        from typing import TypeVar, Unpack
+
+        T = TypeVar("T")
+        U = TypeVar("U")
+
+        def ends(items: tuple[T, Unpack[tuple[str, ...]], U]) -> tuple[T, U]:
+            return items[0], items[-1]
+
+        def check(items: tuple[int, str, bytes]):
+            assert_type(ends(items), tuple[int, bytes])
+
     @assert_passes()
     def test_filter_like(self):
         from typing import Callable, TypeVar

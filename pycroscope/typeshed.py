@@ -1266,17 +1266,18 @@ class TypeshedFinder:
                     if from_init:
                         sig = sig.replace_return_value(self_val)
                         self_annotation_value = self_val
+                    elif type_params:
+                        # A bare generic class has no fixed type arguments yet.
+                        # Let each __new__ overload specialize cls independently.
+                        self_annotation_value = None
                     else:
                         self_annotation_value = SubclassValue(self_val)
-                    bound_sig = make_bound_method(
-                        sig, Composite(self_val), ctx=self.ctx
+                    return sig.bind_self(
+                        ctx=self.ctx,
+                        self_value=self_val,
+                        self_composite=Composite(self_val),
+                        self_annotation_value=self_annotation_value,
                     )
-                    if bound_sig is None:
-                        return None
-                    sig = bound_sig.get_signature(
-                        ctx=self.ctx, self_annotation_value=self_annotation_value
-                    )
-                    return sig
 
                 return None
             else:
