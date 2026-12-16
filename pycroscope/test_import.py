@@ -1,4 +1,6 @@
 # static analysis: ignore
+import sys
+
 from .error_code import ErrorCode
 from .test_name_check_visitor import TestNameCheckVisitorBase
 from .test_node_visitor import assert_passes, skip_before
@@ -28,11 +30,20 @@ class TestImport(TestNameCheckVisitorBase):
             """)
 
     @skip_before((3, 15))
+    def test_lazy_windows_events(self):
+        if sys.platform == "win32":
+            self.assert_passes("lazy import asyncio.windows_events")
+        else:
+            self.assert_passes("""
+                lazy import asyncio.windows_events  # E: import_failed
+                lazy import asyncio.windows_events as events  # E: import_failed
+                """)
+
+    @skip_before((3, 15))
     def test_lazy_dotted_import(self):
         self.assert_passes(
             """
             from typing import assert_type
-            lazy import asyncio.windows_events  # Stub-only on Unix
             lazy import urllib.parse
             lazy import urllib.parse as parser
 

@@ -9379,26 +9379,19 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         for alias in node.names:
             self.check_for_disallowed_import(node, alias.name)
             self._try_to_import(alias.name)
+            if (
+                sys.version_info >= (3, 15)
+                and node.is_lazy
+                and alias.asname is None
+                and "." in alias.name
+            ):
+                # A lazy import of a missing submodule fails only on first use.
+                self._get_module(alias.name, node)
             # "import a.b" sets the name "a", but "import a.b as c" sets "c" to the value "a.b"
             varname = (
                 alias.name if alias.asname is not None else alias.name.split(".")[0]
             )
             mod = self._get_module(varname, node)
-            # Lazy imports defer failures until first use. When only the root
-            # is bound, also check that the requested submodule exists.
-            if (
-                sys.version_info >= (3, 15)
-                and node.is_lazy
-                and varname != alias.name
-                and isinstance(mod, KnownValue)
-                and sys.modules.get(alias.name) is None
-                and not self._typeshed_module_exists(alias.name)
-            ):
-                self._show_error_if_checking(
-                    node,
-                    f"Cannot import {alias.name}",
-                    error_code=ErrorCode.import_failed,
-                )
             self._set_alias_in_scope(alias, mod, node=node)
 
     def _set_alias_in_scope(
