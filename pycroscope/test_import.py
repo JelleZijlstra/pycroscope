@@ -21,6 +21,29 @@ class TestImport(TestNameCheckVisitorBase):
         )
 
     @skip_before((3, 15))
+    def test_missing_lazy_submodule(self):
+        self.assert_passes("""
+            lazy import pycroscope.missing_module  # E: import_failed
+            lazy import pycroscope.missing_module as missing  # E: import_failed
+            """)
+
+    @skip_before((3, 15))
+    def test_lazy_dotted_import(self):
+        self.assert_passes(
+            """
+            from typing import assert_type
+            lazy import asyncio.windows_events  # Stub-only on Unix
+            lazy import urllib.parse
+            lazy import urllib.parse as parser
+
+            def quote(text: str) -> None:
+                assert_type(urllib.parse.quote(text), str)
+                assert_type(parser.quote(text), str)
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 15))
     def test_lazy_modules(self):
         self.assert_passes(
             """

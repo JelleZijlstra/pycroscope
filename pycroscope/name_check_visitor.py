@@ -9384,6 +9384,21 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 alias.name if alias.asname is not None else alias.name.split(".")[0]
             )
             mod = self._get_module(varname, node)
+            # Lazy imports defer failures until first use. When only the root
+            # is bound, also check that the requested submodule exists.
+            if (
+                sys.version_info >= (3, 15)
+                and node.is_lazy
+                and varname != alias.name
+                and isinstance(mod, KnownValue)
+                and sys.modules.get(alias.name) is None
+                and not self._typeshed_module_exists(alias.name)
+            ):
+                self._show_error_if_checking(
+                    node,
+                    f"Cannot import {alias.name}",
+                    error_code=ErrorCode.import_failed,
+                )
             self._set_alias_in_scope(alias, mod, node=node)
 
     def _set_alias_in_scope(
