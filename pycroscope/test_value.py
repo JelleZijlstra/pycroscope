@@ -1131,7 +1131,7 @@ def test_unite_values_single_value() -> None:
 
 
 def test_unite_values_single_value_normalization() -> None:
-    metadata = [KnownValue(1)]
+    metadata = [TypeIsExtension(TypedValue(int))]
     annotated = AnnotatedValue(TypedValue(int), metadata)
     assert value.unite_values(annotated) is annotated
     unreachable = AnyValue(AnySource.unreachable)
