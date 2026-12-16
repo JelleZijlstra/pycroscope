@@ -10256,7 +10256,8 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         else:
             members = [(False, elt)]
         if typ is set:
-            for i, (is_many, val) in enumerate(members):
+            checked: list[tuple[bool, Value]] = []
+            for is_many, val in members:
                 hashability = check_hashability(val, self)
                 if isinstance(hashability, CanAssignError):
                     self._show_error_if_checking(
@@ -10265,7 +10266,9 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                         ErrorCode.unhashable_key,
                         detail=str(hashability),
                     )
-                    members[i] = (is_many, AnyValue(AnySource.error))
+                    val = AnyValue(AnySource.error)
+                checked.append((is_many, val))
+            return checked
         return members
 
     # Operations
