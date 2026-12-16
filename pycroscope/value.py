@@ -3567,6 +3567,9 @@ class KnownAttributeExtension(Extension):
     name: str
     value: Value
 
+    def __str__(self) -> str:
+        return f"{self.name}={self.value}"
+
     def substitute_typevars(self, typevars: TypeVarMap) -> "KnownAttributeExtension":
         return KnownAttributeExtension(
             self.name, self.value.substitute_typevars(typevars)
@@ -4097,12 +4100,7 @@ class AnnotatedValue(Value):
         return any(isinstance(data, typ) for data in self.metadata)
 
     def __str__(self) -> str:
-        visible = [
-            m for m in self.metadata if not isinstance(m, KnownAttributeExtension)
-        ]
-        if not visible:
-            return str(self.value)
-        return f"Annotated[{self.value}, {', '.join(map(str, visible))}]"
+        return f"Annotated[{self.value}, {', '.join(map(str, self.metadata))}]"
 
     def simplify(self) -> Value:
         return AnnotatedValue(self.value.simplify(), self.metadata)
@@ -4456,6 +4454,23 @@ def unannotate_value(
         ]
         return annotate_value(origin.value, remaining), matches
     return origin, []
+
+
+def get_known_attribute(value: Value, name: str) -> Value | None:
+    """Return an instance-specific immutable field, if known on every alternative."""
+    if isinstance(value, MultiValuedValue) and value.vals:
+        fields = []
+        for member in value.vals:
+            known = get_known_attribute(member, name)
+            if known is None:
+                return None
+            fields.append(known)
+        return unite_values(*fields)
+    if isinstance(value, AnnotatedValue):
+        for field in value.get_metadata_of_type(KnownAttributeExtension):
+            if field.name == name:
+                return field.value
+    return None
 
 
 def unannotate(value: Value) -> Value:

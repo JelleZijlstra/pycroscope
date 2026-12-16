@@ -346,6 +346,7 @@ from .value import (
     class_owner_from_qualname,
     concrete_values_from_iterable,
     flatten_values,
+    get_known_attribute,
     get_self_param,
     get_type_alias_root,
     get_type_param_variance,
@@ -9984,6 +9985,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             return AnnotatedValue(
                 GenericValue(Interpolation, [value]),
                 [
+                    KnownAttributeExtension("value", value),
                     KnownAttributeExtension("expression", KnownValue(node.str)),
                     KnownAttributeExtension("conversion", KnownValue(conversion)),
                     KnownAttributeExtension("format_spec", spec),
@@ -14875,6 +14877,14 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             and value.typevar_param.is_self
         ):
             value = TypedValue(self.current_class_key)
+        if get_known_attribute(value, node.attr) is not None:
+            wording = "delete" if is_deletion else "assign to"
+            self._show_error_if_checking(
+                node,
+                f"Cannot {wording} read-only attribute {node.attr!r}",
+                error_code=ErrorCode.incompatible_assignment,
+            )
+            return
         value = replace_fallback(value)
         match value:
             case MultiValuedValue(vals=union_members):

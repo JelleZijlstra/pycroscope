@@ -127,6 +127,7 @@ from .value import (
     dump_value,
     flatten_values,
     get_attribute,
+    get_known_attribute,
     get_mro,
     kv_pairs_from_mapping,
     len_of_value,
@@ -883,11 +884,22 @@ def _record_attr_set(val: Value, name: str, ctx: CallContext) -> None:
     )
 
 
+def _getattr_impl(ctx: CallContext) -> Value:
+    name = ctx.vars["name"]
+    if isinstance(name, KnownValue) and isinstance(name.val, str):
+        known = get_known_attribute(ctx.vars["object"], name.val)
+        if known is not None:
+            return known
+    return ctx.inferred_return_value
+
+
 def _hasattr_impl(ctx: CallContext) -> Value:
     obj = ctx.vars["obj"]
     name = ctx.vars["name"]
     if not isinstance(name, KnownValue) or not isinstance(name.val, str):
         return TypedValue(bool)
+    if get_known_attribute(obj, name.val) is not None:
+        return KnownValue(True)
     # interpret a hasattr check as a sign that the object (somehow) has the attribute
     _record_attr_set(obj, name.val, ctx)
 
@@ -910,11 +922,26 @@ def _hasattr_impl(ctx: CallContext) -> Value:
     return AnnotatedValue(return_value, metadata)
 
 
-def _setattr_impl(ctx: CallContext) -> Value:
+def _setattr_or_delattr_impl(ctx: CallContext) -> Value:
     # if we set an attribute on a value of known type, record it to the attribute checker so we
     # don't say the attribute is undefined
     obj = ctx.vars["object"]
     name = ctx.vars["name"]
+    deleting = ctx.sig.callable is delattr
+    if (
+        isinstance(name, KnownValue)
+        and isinstance(name.val, str)
+        and get_known_attribute(obj, name.val) is not None
+    ):
+        wording = "delete" if deleting else "assign to"
+        ctx.show_error(
+            f"Cannot {wording} read-only attribute {name.val!r}",
+            ErrorCode.incompatible_assignment,
+            arg="name",
+        )
+        return KnownValue(None)
+    if deleting:
+        return KnownValue(None)
     if isinstance(name, KnownValue):
         ctx.visitor._record_type_attr_set_for_value(
             obj, name.val, ctx.node, ctx.vars["value"]
@@ -3397,6 +3424,7 @@ def get_default_argspecs() -> dict[object, ConcreteSignature]:
                 SigParameter("default", _POS_ONLY, default=NO_ARG_SENTINEL),
             ],
             return_annotation=AnyValue(AnySource.inference),
+            impl=_getattr_impl,
             callable=getattr,
         ),
         Signature.make(
@@ -3432,8 +3460,17 @@ def get_default_argspecs() -> dict[object, ConcreteSignature]:
                 SigParameter("name", _POS_ONLY, annotation=TypedValue(str)),
                 SigParameter("value", _POS_ONLY),
             ],
-            impl=_setattr_impl,
+            impl=_setattr_or_delattr_impl,
             callable=setattr,
+            return_annotation=KnownValue(None),
+        ),
+        Signature.make(
+            [
+                SigParameter("object", _POS_ONLY),
+                SigParameter("name", _POS_ONLY, annotation=TypedValue(str)),
+            ],
+            impl=_setattr_or_delattr_impl,
+            callable=delattr,
             return_annotation=KnownValue(None),
         ),
         Signature.make(

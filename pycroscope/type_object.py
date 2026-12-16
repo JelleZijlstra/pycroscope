@@ -110,6 +110,7 @@ from .value import (
     UnboundMethodValue,
     Value,
     default_value_for_type_param,
+    get_known_attribute,
     get_self_param,
     get_single_typevartuple_param,
     iter_typevar_map_items,
@@ -1797,7 +1798,12 @@ class TypeObject:
                 return {}
             with ctx.assume_compatibility(self, other):
                 result = self._is_compatible_with_protocol(
-                    self_val, other_basic, relation, ctx, relation_ctx
+                    self_val,
+                    other_basic,
+                    relation,
+                    ctx,
+                    relation_ctx,
+                    original=other_val,
                 )
                 if (
                     isinstance(result, CanAssignError)
@@ -1855,6 +1861,8 @@ class TypeObject:
         relation: Relation,
         ctx: CanAssignContext,
         relation_ctx: RelationContext,
+        *,
+        original: Value | None = None,
     ) -> CanAssign:
         """This type object is a protocol. Is other_val compatible with it?"""
         other_type_obj, is_class = self._get_tobj_for_protocol_rhs(other_val, ctx)
@@ -1963,6 +1971,18 @@ class TypeObject:
                 # In static fallback mode, synthetic protocol members may not have
                 # a retrievable attribute type. Keep enforcing member presence.
                 continue
+            if (
+                original is not None
+                and (known := get_known_attribute(original, member)) is not None
+            ):
+                actual_attr = replace(
+                    actual_attr,
+                    value=known,
+                    symbol=replace(
+                        actual_attr.symbol,
+                        qualifiers=actual_attr.symbol.qualifiers | {Qualifier.ReadOnly},
+                    ),
+                )
             bounds_map = is_compatible_attribute(
                 member,
                 expected_attr,

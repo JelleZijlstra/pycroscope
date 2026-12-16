@@ -37,7 +37,6 @@ from .value import (
     GenericValue,
     GradualType,
     IntersectionValue,
-    KnownAttributeExtension,
     KnownValue,
     MultiValuedValue,
     NewTypeValue,
@@ -63,6 +62,7 @@ from .value import (
     TypeVarValue,
     UnboundMethodValue,
     Value,
+    get_known_attribute,
     gradualize,
     replace_fallback,
     set_self,
@@ -330,9 +330,8 @@ def _get_attribute_from_value(
         ):
             return _get_attribute_from_generic_alias(root, members, ctx)
         case AnnotatedValue():
-            for field in root_value.get_metadata_of_type(KnownAttributeExtension):
-                if field.name == ctx.attr:
-                    return field.value
+            if (known := get_known_attribute(root_value, ctx.attr)) is not None:
+                return known
             return _get_attribute_from_value(gradualize(root_value.value), ctx)
         case (
             OverlappingValue()

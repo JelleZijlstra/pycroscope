@@ -2885,6 +2885,9 @@ def _simple_intersection(
             return left
         return Irreducible
 
+    # Narrowing a value to its own type should preserve its metadata.
+    if isinstance(left, AnnotatedValue) and left.value == right:
+        return left
     # If one is a subtype of the other, the narrower type prevails
     if is_subtype(left, right, ctx):
         return right

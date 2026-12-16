@@ -15,6 +15,9 @@ For a template literal, pycroscope tracks the individual elements of `.strings`,
 `.values`, and `.interpolations`. For example, if `name` is a `str` and `count` is
 an `int`, then `t"{name}: {count!r}".values` has type `tuple[str, int]`. The
 conversion is stored on the interpolation, so its value is still an integer.
+Pycroscope also uses these field types for literal-name `getattr` calls and
+read-only protocol members. It reports attempts to assign to or delete the
+fields of a template literal or its interpolations.
 
 ## Extensions
 

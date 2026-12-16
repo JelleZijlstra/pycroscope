@@ -4476,6 +4476,51 @@ class TestTemplateStrings(TestNameCheckVisitorBase):
             run_in_both_module_modes=True,
         )
 
+    @skip_before((3, 14))
+    def test_template_attribute_access(self):
+        self.assert_passes(
+            """
+            from string.templatelib import Template
+            from typing import Literal, Protocol, assert_type
+
+            class EmptySegments(Protocol):
+                @property
+                def strings(self) -> tuple[Literal[""], Literal[""]]: ...
+
+            class Writable(Protocol):
+                strings: tuple[str, ...]
+
+            def read(message: EmptySegments) -> None:
+                pass
+
+            def write(message: Writable) -> None:
+                pass
+
+            def show(count: int) -> None:
+                message = t"{count}"
+                read(message)
+                read(t"prefix {count}")  # E: incompatible_argument
+                write(message)  # E: incompatible_argument
+                assert_type(getattr(message, "values", None), tuple[int])
+                assert_type(hasattr(message, "strings"), Literal[True])
+                if isinstance(message, Template):
+                    assert_type(message.values, tuple[int])
+                match message:
+                    case Template(values=values):
+                        assert_type(values, tuple[int])
+                other = message if count else t"{'empty'}"
+                assert_type(getattr(other, "values"), tuple[int] | tuple[Literal["empty"]])
+                part = message.interpolations[0]
+                assert_type(getattr(part, "value"), int)
+                part.value = 0  # E: incompatible_assignment
+                delattr(part, "expression")  # E: incompatible_assignment
+                message.strings = ("", "")  # E: incompatible_assignment
+                del message.interpolations  # E: incompatible_assignment
+                setattr(message, "strings", ())  # E: incompatible_assignment
+            """,
+            run_in_both_module_modes=True,
+        )
+
 
 class TestFStrings(TestNameCheckVisitorBase):
     @assert_passes()
