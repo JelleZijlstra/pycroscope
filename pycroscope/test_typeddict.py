@@ -2,7 +2,12 @@
 import pytest
 
 from .test_name_check_visitor import TestNameCheckVisitorBase
-from .test_node_visitor import assert_passes, skip_before, skip_if_not_installed
+from .test_node_visitor import (
+    assert_passes,
+    only_before,
+    skip_before,
+    skip_if_not_installed,
+)
 from .value import (
     AnySource,
     AnyValue,
@@ -697,6 +702,38 @@ class TestTypedDict(TestNameCheckVisitorBase):
             )
             assert_type(y["a"], int)
 
+    @skip_before((3, 15))
+    @assert_passes(run_in_both_module_modes=True)
+    def test_required_fields(self):
+        from typing import TypedDict
+
+        from typing_extensions import TypedDict as TETypedDict
+
+        def f() -> None:
+            TypedDict("A")  # E: incompatible_call
+            TypedDict("B", None)  # E: incompatible_argument
+            TypedDict("C", {})
+            TypedDict("D", x=int)  # E: incompatible_call
+            TETypedDict("A")  # E: incompatible_call
+            TETypedDict("B", None)  # E: incompatible_argument
+            TETypedDict("C", {})
+            TETypedDict("D", x=int)  # E: incompatible_call
+
+    @only_before((3, 15))
+    @assert_passes(run_in_both_module_modes=True)
+    def test_optional_fields(self):
+        from typing import TypedDict
+
+        from typing_extensions import TypedDict as TETypedDict
+
+        def f() -> None:
+            TypedDict("A")
+            TypedDict("B", None)
+            TypedDict("C", {})
+            TETypedDict("A")
+            TETypedDict("B", None)
+            TETypedDict("C", {})
+
     @assert_passes()
     def test_functional_syntax_validation(self):
         from typing_extensions import TypedDict
@@ -766,6 +803,7 @@ class TestTypedDict(TestNameCheckVisitorBase):
             print(generic_movie)
             return movie["director"]["name"]
 
+    @only_before((3, 15))
     @pytest.mark.filterwarnings(
         "ignore:The kwargs-based syntax for TypedDict definitions is deprecated.*:"
         "DeprecationWarning"

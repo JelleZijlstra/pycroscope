@@ -4143,14 +4143,20 @@ def get_default_argspecs() -> dict[object, ConcreteSignature]:
         except AttributeError:
             pass
         else:
-            typed_dict_parameters = [
-                SigParameter("typename", _POS_ONLY, annotation=TypedValue(str)),
-                SigParameter(
+            if sys.version_info >= (3, 15):
+                fields_param = SigParameter(
+                    "fields", _POS_ONLY, annotation=TypedValue(dict)
+                )
+            else:
+                fields_param = SigParameter(
                     "fields",
                     _POS_ONLY,
                     annotation=AnyValue(AnySource.explicit) | KnownValue(None),
                     default=NO_ARG_SENTINEL,
-                ),
+                )
+            typed_dict_parameters = [
+                SigParameter("typename", _POS_ONLY, annotation=TypedValue(str)),
+                fields_param,
                 SigParameter(
                     "total",
                     ParameterKind.KEYWORD_ONLY,
