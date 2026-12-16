@@ -1,0 +1,1 @@
+- Fix incorrect argument checks when unpacking a dictionary in which a later entry overwrites an earlier key.
