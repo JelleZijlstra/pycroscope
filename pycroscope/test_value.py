@@ -9,7 +9,6 @@ from collections import defaultdict
 from typing import Any, NewType, cast
 from unittest import mock
 
-import pytest
 from typing_extensions import Protocol, TypeVarTuple, runtime_checkable
 
 from . import tests, value
@@ -1125,9 +1124,6 @@ def test_unite_values_single_value() -> None:
     assert not hash_calls
     assert value.unite_values(val, val) is val
     assert hash_calls
-
-    with pytest.raises(AssertionError):
-        value.unite_values(cast(Any, None))
 
 
 def test_unite_values_single_value_normalization() -> None:

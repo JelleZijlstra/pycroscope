@@ -4499,7 +4499,6 @@ def unite_values(*values: Value) -> Value:
     if len(values) == 1 and not is_union(values[0]):
         # Nothing to deduplicate, so avoid hashing the value.
         value = values[0]
-        assert isinstance(value, Value), repr(value)
         if _is_unreachable(value):
             return AnyValue(AnySource.unreachable)
         return value
