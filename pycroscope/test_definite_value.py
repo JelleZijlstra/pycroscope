@@ -69,6 +69,24 @@ class TestSysPlatform(TestNameCheckVisitorBase):
             result + other_result
             """)
 
+    def test_startswith_after_equality(self):
+        platform = repr(sys.platform)
+        prefix = repr(sys.platform[: max(1, len(sys.platform) // 2)])
+        self.assert_passes(f"""
+            import sys
+
+            def check() -> None:
+                if sys.platform == {platform}:
+                    if sys.platform.startswith({prefix}):
+                        1 + "x"  # E: unsupported_operation
+                    else:
+                        1 + "x"
+                    if sys.platform.startswith("definitely-not-a-platform"):
+                        1 + "x"
+                    else:
+                        1 + "x"  # E: unsupported_operation
+            """)
+
     def test_boolean_combinations(self):
         platform = repr(sys.platform)
         self.assert_passes(f"""
