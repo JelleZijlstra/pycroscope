@@ -37,6 +37,7 @@ from .value import (
     GenericValue,
     GradualType,
     IntersectionValue,
+    KnownAttributeExtension,
     KnownValue,
     MultiValuedValue,
     NewTypeValue,
@@ -328,9 +329,13 @@ def _get_attribute_from_value(
             runtime_value=TypedValue(types.GenericAlias),
         ):
             return _get_attribute_from_generic_alias(root, members, ctx)
+        case AnnotatedValue():
+            for field in root_value.get_metadata_of_type(KnownAttributeExtension):
+                if field.name == ctx.attr:
+                    return field.value
+            return _get_attribute_from_value(gradualize(root_value.value), ctx)
         case (
-            AnnotatedValue()
-            | OverlappingValue()
+            OverlappingValue()
             | TypeAliasValue()
             | ParamSpecArgsValue()
             | ParamSpecKwargsValue()

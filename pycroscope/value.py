@@ -3561,6 +3561,22 @@ class Extension:
 
 
 @dataclass(frozen=True)
+class KnownAttributeExtension(Extension):
+    """A more precise value for an immutable attribute of this instance."""
+
+    name: str
+    value: Value
+
+    def substitute_typevars(self, typevars: TypeVarMap) -> "KnownAttributeExtension":
+        return KnownAttributeExtension(
+            self.name, self.value.substitute_typevars(typevars)
+        )
+
+    def walk_values(self) -> Iterable[Value]:
+        yield from self.value.walk_values()
+
+
+@dataclass(frozen=True)
 class SelfOwnerExtension(Extension):
     class_key: ClassKey
 
@@ -4081,7 +4097,12 @@ class AnnotatedValue(Value):
         return any(isinstance(data, typ) for data in self.metadata)
 
     def __str__(self) -> str:
-        return f"Annotated[{self.value}, {', '.join(map(str, self.metadata))}]"
+        visible = [
+            m for m in self.metadata if not isinstance(m, KnownAttributeExtension)
+        ]
+        if not visible:
+            return str(self.value)
+        return f"Annotated[{self.value}, {', '.join(map(str, visible))}]"
 
     def simplify(self) -> Value:
         return AnnotatedValue(self.value.simplify(), self.metadata)

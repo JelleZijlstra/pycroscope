@@ -4443,6 +4443,39 @@ class TestTemplateStrings(TestNameCheckVisitorBase):
             run_in_both_module_modes=True,
         )
 
+    @skip_before((3, 14))
+    def test_template_contents(self):
+        self.assert_passes(
+            """
+            from string.templatelib import Interpolation, Template
+            from typing import Literal, assert_type
+
+            def show(name: str, count: int, width: int) -> None:
+                message = t"Hi {name!r}{count:03d}!"
+                assert_type(message, Template)
+                assert_type(message.strings, tuple[Literal["Hi "], Literal[""], Literal["!"]])
+                assert_type(message.values, tuple[str, int])
+                assert_type(message.interpolations, tuple[Interpolation[str], Interpolation[int]])
+                first, second = message.interpolations
+                assert_type(first.value, str)
+                assert_type(first.expression, Literal["name"])
+                assert_type(first.conversion, Literal["r"])
+                assert_type(first.format_spec, Literal[""])
+                assert_type(second.value, int)
+                assert_type(second.conversion, None)
+                assert_type(second.format_spec, Literal["03d"])
+                assert_type(t"{count:{width}}".interpolations[0].format_spec, str)
+                assert_type(t"{count}".strings, tuple[Literal[""], Literal[""]])
+                assert_type(t"".strings, tuple[Literal[""]])
+                assert_type(t"{42!s}".values, tuple[Literal[42]])
+                assert_type(t"{count=}".strings, tuple[Literal["count="], Literal[""]])
+                message.values[1].upper()  # E: undefined_attribute
+                assert_type(t"plain".values, tuple[()])
+                assert_type(t"plain".interpolations, tuple[()])
+            """,
+            run_in_both_module_modes=True,
+        )
+
 
 class TestFStrings(TestNameCheckVisitorBase):
     @assert_passes()

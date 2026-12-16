@@ -11,6 +11,11 @@ On Python 3.14 and later, pycroscope infers `string.templatelib.Template` for
 template strings such as `t"Hi {name}"`. It checks expressions in interpolations
 and format specifications, including both `value` and `width` in `t"{value:{width}}"`.
 
+For a template literal, pycroscope tracks the individual elements of `.strings`,
+`.values`, and `.interpolations`. For example, if `name` is a `str` and `count` is
+an `int`, then `t"{name}: {count!r}".values` has type `tuple[str, int]`. The
+conversion is stored on the interpolation, so its value is still an integer.
+
 ## Extensions
 
 In addition to the standard Python type system, pycroscope supports a number of non-standard extensions:
