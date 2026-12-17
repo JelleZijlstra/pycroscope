@@ -22,7 +22,10 @@ In addition to the standard Python type system, pycroscope supports a number of 
   types. For example, `Intersection[tuple[int | str, bytes], tuple[str, bytes | float]]`
   simplifies to `tuple[str, bytes]`. Each position uses the usual intersection
   rules, so intersecting `tuple[int, ...]` with `tuple[Any, int | str]` gives
-  `tuple[Intersection[int, Any], int]`.
+  `tuple[Intersection[int, Any], int]`. When one tuple has a fixed length, it
+  determines how many positions a repeated element occupies in the other tuple.
+  For example, `tuple[*tuple[str, ...], int]` intersected with `tuple[object, object, object]`
+  gives `tuple[str, str, int]`.
 - `pycroscope.extensions.Not[T]` is a negation type that accepts values outside `T`; it is most useful together with `pycroscope.extensions.Intersection`.
 - `pycroscope.extensions.ParameterTypeGuard` is a generalization of PEP 649's `TypeGuard` that allows guards on any parameter to a function. To use it, return `Annotated[bool, ParameterTypeGuard["arg", SomeType]]`.
 - `pycroscope.extensions.ExternalType` is a way to refer to a type that cannot

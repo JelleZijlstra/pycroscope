@@ -471,6 +471,34 @@ class TestIntersections(TestNameCheckVisitorBase):
             assert_type(mixed[0], Intersection[int, Any])
             assert_type(mixed[1], int)
 
+    @assert_passes(run_in_both_module_modes=True)
+    def test_variadic_tuple_intersections(self):
+        from typing import Any
+
+        from typing_extensions import Never, Unpack, assert_type
+
+        from pycroscope.extensions import Intersection
+
+        Tail = tuple[Unpack[tuple[str, ...]], int]
+
+        def check(
+            empty: Intersection[Tail, tuple[int | bytes]],
+            one: Intersection[tuple[str | int, int | str], Tail],
+            many: Intersection[Tail, tuple[object, Any, int | str]],
+            short: Intersection[Tail, tuple[()]],
+            wrong_end: Intersection[tuple[str, str], Tail],
+            middle: Intersection[
+                tuple[bytes, Unpack[tuple[str, ...]], int],
+                tuple[object, str | int, object, int | str],
+            ],
+        ) -> None:
+            assert_type(empty, tuple[int])
+            assert_type(one, tuple[str, int])
+            assert_type(many, tuple[str, Intersection[str, Any], int])
+            assert_type(short, Never)
+            assert_type(wrong_end, Never)
+            assert_type(middle, tuple[bytes, str, str, int])
+
     @assert_passes()
     def test_typed_value_intersections(self):
         from typing_extensions import Never, assert_type, final
