@@ -159,7 +159,6 @@ from .relations import (
     has_relation,
     intersect_multi,
     intersect_values,
-    intersection_has_final_member,
     is_equivalent,
     is_subtype,
 )
@@ -220,6 +219,7 @@ from .stacked_scopes import (
     ScopeType,
     StackedScopes,
     SubScope,
+    TypeOfConstraint,
     Varname,
     VarnameOrigin,
     VarnameWithOrigin,
@@ -2020,7 +2020,6 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     scopes: StackedScopes
     state: VisitorState
     unused_finder: UnusedObjectFinder | None
-    final_class_keys: set[ClassKey]
     final_members_initialized_in_init: dict[ClassKey, set[str]]
     final_members_requiring_init: dict[ClassKey, dict[str, ast.AST]]
     enum_class_keys: set[ClassKey]
@@ -2147,7 +2146,6 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         self._type_alias_unguarded_refs_by_scope = {}
         self._method_cache = {}
         self._statement_types = set()
-        self.final_class_keys = set()
         self.final_members_initialized_in_init = {}
         self.final_members_requiring_init = {}
         self.enum_class_keys = set()
@@ -3845,7 +3843,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         if any(
             self._is_final_decorator_value(value) for _, value, _ in decorator_values
         ):
-            self.final_class_keys.add(class_key)
+            tobj.mark_final()
         disjoint_base_decorators = [
             decorator
             for _, value, decorator in decorator_values
@@ -7412,6 +7410,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 self_param=(
                     get_self_param(enclosing_class.typ)
                     if enclosing_class is not None
+                    and FunctionDecorator.staticmethod not in decorator_kinds
                     else None
                 ),
             )
@@ -8287,18 +8286,10 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         return Qualifier.ClassVar in qualifiers
 
     def _is_final_base_value(self, base_value: Value) -> bool:
-        for tobj in _iter_type_objects_from_base_value(base_value, self.checker):
-            if tobj.typ in self.final_class_keys:
-                return True
-            if isinstance(tobj.typ, type) and safe_issubclass(tobj.typ, enum.Enum):
-                try:
-                    if bool(tobj.typ.__members__):
-                        return True
-                except Exception:
-                    pass
-            if tobj.is_final():
-                return True
-        return False
+        return any(
+            tobj.is_final()
+            for tobj in _iter_type_objects_from_base_value(base_value, self.checker)
+        )
 
     def _check_for_uninitialized_final_members(self, class_key: ClassKey) -> None:
         if not self._is_checking():
@@ -10288,7 +10279,10 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         for i, elt in enumerate(elts):
             elt_node = elt_nodes[i] if elt_nodes else node
             values.extend(self._sequence_members(elt, typ, elt_node))
-        return SequenceValue.make_or_known(typ, values)
+        result = SequenceValue.make_or_known(typ, values)
+        if typ is tuple and isinstance(result, SequenceValue):
+            return result.with_exact(True)
+        return result
 
     def _sequence_members(
         self, elt: Value, typ: type, node: ast.AST
@@ -10553,7 +10547,27 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 environment, op, rhs
             )
         lhs = replace_fallback(lhs)
-        if isinstance(lhs_constraint, PredicateProvider) and isinstance(
+        type_constraint = None
+        if isinstance(op, (ast.Is, ast.IsNot)):
+            for source, target in ((lhs_constraint, rhs), (rhs_constraint, lhs)):
+                if not isinstance(source, TypeOfConstraint):
+                    continue
+                if isinstance(target, KnownValue) and isinstance(target.val, type):
+                    key = target.val
+                elif isinstance(target, SyntheticClassObjectValue):
+                    key = target.class_type.typ
+                else:
+                    continue
+                type_constraint = Constraint(
+                    source.varname,
+                    ConstraintType.is_exact,
+                    isinstance(op, ast.Is),
+                    TypedValue(key, exact=True),
+                )
+                break
+        if type_constraint is not None:
+            constraint = type_constraint
+        elif isinstance(lhs_constraint, PredicateProvider) and isinstance(
             rhs, KnownValue
         ):
             constraint = self._constraint_from_predicate_provider(
@@ -14884,14 +14898,6 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 for subval in union_members:
                     self._check_attribute_write(node, subval, is_deletion=is_deletion)
             case IntersectionValue(vals=intersection_members):
-                if intersection_has_final_member(value, node.attr, self):
-                    wording = "delete" if is_deletion else "assign to"
-                    self._show_error_if_checking(
-                        node,
-                        f"Cannot {wording} final name {node.attr}",
-                        error_code=ErrorCode.incompatible_assignment,
-                    )
-                    return
                 errors_lists = []
                 success = False
                 for subval in intersection_members:

@@ -2132,6 +2132,32 @@ class TypedValue(Value):
     """The underlying runtime type or synthetic class key."""
     literal_only: bool = False
     """True if this is LiteralString (PEP 675)."""
+    exact: bool = field(default=False, kw_only=True)
+    """Whether the runtime class must be exactly typ, excluding subclasses."""
+
+    def with_exact(self, exact: bool) -> "TypedValue":
+        """Change exactness while preserving generic arguments and tuple shape."""
+        if self.exact == exact:
+            return self
+        if type(self) is TypedValue and not self.literal_only:
+            return TypedValue(self.typ, exact=exact)
+        if type(self) is GenericValue:
+            return GenericValue(self.typ, self.args, weak=self.weak, exact=exact)
+        if type(self) is SequenceValue and self.typ is tuple:
+            return SequenceValue(tuple, self.members, exact=exact)
+        return self
+
+    def class_object(self) -> Value:
+        if self.exact and isinstance(self, GenericValue):
+            return SubclassValue(self)
+        if isinstance(self.typ, type):
+            return KnownValue(self.typ)
+        return SyntheticClassObjectValue(
+            self.typ.qualname.rsplit(".", 1)[-1], TypedValue(self.typ)
+        )
+
+    def _format_type(self, name: str) -> str:
+        return f"Exact[{name}]" if self.exact else name
 
     def get_type_object(
         self, ctx: CanAssignContext
@@ -2176,6 +2202,17 @@ class TypedValue(Value):
     def can_overlap(
         self, other: Value, ctx: CanAssignContext, mode: OverlapMode
     ) -> CanAssignError | None:
+        if (
+            mode is OverlapMode.IS
+            and (self.exact or (isinstance(other, TypedValue) and other.exact))
+            and isinstance(other, (KnownValue, TypedValue))
+        ):
+            if (
+                pycroscope.relations.intersect_values(self, other, ctx)
+                is NO_RETURN_VALUE
+            ):
+                return CanAssignError(f"{self} and {other} cannot overlap")
+            return None
         self_tobj = self.get_type_object(ctx)
         if self_tobj.is_thrift_enum():
             if isinstance(other, (KnownValue, TypedValue)):
@@ -2294,7 +2331,7 @@ class TypedValue(Value):
         return self.typ
 
     def get_type_value(self, ctx: CanAssignContext) -> Value:
-        return SubclassValue(self)
+        return self.class_object() if self.exact else SubclassValue(self)
 
     def decompose(self) -> Iterable[Value] | None:
         if self.typ is bool:
@@ -2320,7 +2357,7 @@ class TypedValue(Value):
             suffix = " (literal only)"
         else:
             suffix = ""
-        return stringify_object(self.typ) + suffix
+        return self._format_type(stringify_object(self.typ) + suffix)
 
 
 @dataclass(unsafe_hash=True)
@@ -2374,9 +2411,14 @@ class GenericValue(TypedValue):
     """Whether assignability should relax invariant generic arguments on the RHS."""
 
     def __init__(
-        self, typ: ClassKey, args: Iterable[Value], *, weak: bool = False
+        self,
+        typ: ClassKey,
+        args: Iterable[Value],
+        *,
+        weak: bool = False,
+        exact: bool = False,
     ) -> None:
-        super().__init__(typ)
+        super().__init__(typ, exact=exact)
         args = tuple(args)
         assert all(isinstance(arg, Value) for arg in args), args
         self.args = args
@@ -2394,7 +2436,9 @@ class GenericValue(TypedValue):
             args = self.args
         args_str = ", ".join(str(arg) for arg in args)
         weak_marker = "~" if self.weak else ""
-        return f"{stringify_object(self.typ)}{weak_marker}[{args_str}]"
+        return self._format_type(
+            f"{stringify_object(self.typ)}{weak_marker}[{args_str}]"
+        )
 
     def can_overlap(
         self, other: Value, ctx: CanAssignContext, mode: OverlapMode
@@ -2442,18 +2486,24 @@ class GenericValue(TypedValue):
                     )
                     continue
             new_args.append(substituted)
-        return GenericValue(self.typ, new_args, weak=self.weak)
+        return GenericValue(self.typ, new_args, weak=self.weak, exact=self.exact)
 
     def simplify(self) -> Value:
         return GenericValue(
-            self.typ, [arg.simplify() for arg in self.args], weak=self.weak
+            self.typ,
+            [arg.simplify() for arg in self.args],
+            weak=self.weak,
+            exact=self.exact,
         )
 
     def decompose(self) -> Iterable[Value] | None:
         if self.typ is tuple and len(self.args) == 1:
             # either it's empty, or it has at least one element
             arg = self.args[0]
-            return [KnownValue(()), SequenceValue(tuple, [(False, arg), (True, arg)])]
+            return [
+                KnownValue(()),
+                SequenceValue(tuple, [(False, arg), (True, arg)], exact=self.exact),
+            ]
         else:
             return None
 
@@ -2476,7 +2526,9 @@ class SequenceValue(GenericValue):
     members: SequenceMembers
     """The elements of the sequence."""
 
-    def __init__(self, typ: ClassKey, members: Sequence[SequenceMember]) -> None:
+    def __init__(
+        self, typ: ClassKey, members: Sequence[SequenceMember], *, exact: bool = False
+    ) -> None:
         if members:
             args = (unite_values(*[typ for _, typ in members]),)
         elif typ is tuple:
@@ -2484,7 +2536,7 @@ class SequenceValue(GenericValue):
         else:
             # Using Never for mutable types leads to issues
             args = (AnyValue(AnySource.unreachable),)
-        super().__init__(typ, args, weak=True)
+        super().__init__(typ, args, weak=True, exact=exact)
         self.members = tuple(members)
 
     def get_member_sequence(self) -> Sequence[Value] | None:
@@ -2539,16 +2591,14 @@ class SequenceValue(GenericValue):
                     new_members.extend(substituted.members)
                     continue
             new_members.append((is_many, substituted))
-        return SequenceValue(self.typ, new_members)
+        return SequenceValue(self.typ, new_members, exact=self.exact)
 
     def __str__(self) -> str:
         members = ", ".join(
             (f"*tuple[{m}, ...]" if is_many else str(m)) for is_many, m in self.members
         )
         if self.typ is tuple:
-            if not members:
-                return "tuple[()]"
-            return f"tuple[{members}]"
+            return self._format_type(f"tuple[{members or '()'}]")
         return f"<{stringify_object(self.typ)} containing [{members}]>"
 
     def walk_values(self) -> Iterable[Value]:
@@ -2565,6 +2615,7 @@ class SequenceValue(GenericValue):
             return SequenceValue(
                 tuple,
                 [(is_many, member.simplify()) for is_many, member in self.members],
+                exact=self.exact,
             )
         members = [member.simplify() for _, member in self.members]
         arg = unite_values(*members)
@@ -2578,16 +2629,24 @@ class SequenceValue(GenericValue):
         if self.members[0][0]:
             return [
                 # treat it as empty
-                SequenceValue(self.typ, self.members[1:]),
+                SequenceValue(self.typ, self.members[1:], exact=self.exact),
                 # it has at least one member
-                SequenceValue(self.typ, [(False, self.members[0][1]), *self.members]),
+                SequenceValue(
+                    self.typ,
+                    [(False, self.members[0][1]), *self.members],
+                    exact=self.exact,
+                ),
             ]
         elif self.members[-1][0]:
             return [
                 # treat it as empty
-                SequenceValue(self.typ, self.members[:-1]),
+                SequenceValue(self.typ, self.members[:-1], exact=self.exact),
                 # it has at least one member
-                SequenceValue(self.typ, [*self.members, (False, self.members[-1][1])]),
+                SequenceValue(
+                    self.typ,
+                    [*self.members, (False, self.members[-1][1])],
+                    exact=self.exact,
+                ),
             ]
         else:
             # For simplicity, decompose a single fixed-position member.
@@ -2600,7 +2659,9 @@ class SequenceValue(GenericValue):
                 prefix = list(self.members[:index])
                 suffix = list(self.members[index + 1 :])
                 return [
-                    SequenceValue(self.typ, [*prefix, (False, val), *suffix])
+                    SequenceValue(
+                        self.typ, [*prefix, (False, val), *suffix], exact=self.exact
+                    )
                     for val in decomposed
                 ]
             return None
@@ -2880,6 +2941,15 @@ class SyntheticClassObjectValue(Value):
     ) -> "pycroscope.type_object.TypeObject":
         return ctx.make_type_object(self.class_type.typ)
 
+    def can_overlap(
+        self, other: Value, ctx: CanAssignContext, mode: OverlapMode
+    ) -> CanAssignError | None:
+        if self == other:
+            return None
+        if isinstance(other, SubclassValue):
+            return other.can_overlap(self, ctx, mode)
+        return super().can_overlap(other, ctx, mode)
+
     def __str__(self) -> str:
         return f"<class {self.name!r}>"
 
@@ -3032,7 +3102,7 @@ class SubclassValue(Value):
     def can_overlap(
         self, other: Value, ctx: CanAssignContext, mode: OverlapMode
     ) -> CanAssignError | None:
-        if isinstance(other, (KnownValue, TypedValue)):
+        if isinstance(other, (KnownValue, TypedValue, SyntheticClassObjectValue)):
             left_errors = self.can_assign(other, ctx)
             if not isinstance(left_errors, CanAssignError):
                 return None
@@ -3082,6 +3152,8 @@ class SubclassValue(Value):
         here, preserve the class case and degrade other invalid inputs instead of
         crashing.
         """
+        if isinstance(origin, TypedValue) and origin.exact:
+            return origin.class_object()
         if isinstance(origin, MultiValuedValue):
             return unite_values(*[cls.make(val) for val in origin.vals])
         if isinstance(origin, AnyValue):
@@ -4095,7 +4167,14 @@ class AnnotatedValue(Value):
         return any(isinstance(data, typ) for data in self.metadata)
 
     def __str__(self) -> str:
-        return f"Annotated[{self.value}, {', '.join(map(str, self.metadata))}]"
+        metadata = [
+            str(item)
+            for item in self.metadata
+            if not isinstance(item, ConstraintExtension)
+        ]
+        if not metadata:
+            return str(self.value)
+        return f"Annotated[{self.value}, {', '.join(metadata)}]"
 
     def simplify(self) -> Value:
         return AnnotatedValue(self.value.simplify(), self.metadata)

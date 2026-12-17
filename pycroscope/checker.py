@@ -1448,10 +1448,8 @@ class Checker:
         metaclass = type(typ)
         if metaclass is type:
             return False
-        if "__call__" not in safe_getattr(metaclass, "__dict__", {}):
-            return False
         call_method = safe_getattr(metaclass, "__call__", None)
-        if call_method is None:
+        if call_method is None or call_method is type.__call__:
             return False
         meta_sig: MaybeSignature = self._get_runtime_overloaded_method_signature(
             metaclass, "__call__"
@@ -1796,29 +1794,9 @@ class Checker:
         get_call_attribute: Callable[[Value], Value] | None,
     ) -> ConcreteSignature | None:
         tobj = value.get_type_object(self)
-        metaclass = tobj.get_metaclass()
-        if isinstance(metaclass, AnyValue):
+        meta_call = tobj.get_metaclass_call()
+        if meta_call is None or isinstance(meta_call, AnyValue):
             return None
-
-        if isinstance(metaclass.typ, ClassOwner):
-            meta_tobj = self.make_type_object(metaclass.typ)
-            # Ignore the default metaclass call behavior; only use an explicit override.
-            symbol = meta_tobj.get_declared_symbol("__call__")
-            if symbol is None or symbol.initializer is None:
-                return None
-            meta_call = symbol.initializer
-        else:
-            if metaclass.typ is type:
-                return None
-            if "__call__" not in safe_getattr(metaclass.typ, "__dict__", {}):
-                return None
-            if get_call_attribute is not None:
-                meta_call = get_call_attribute(metaclass)
-            else:
-                meta_call = self.get_attribute_from_value(metaclass, "__call__")
-            if meta_call is UNINITIALIZED_VALUE:
-                return None
-
         meta_sig = self.signature_from_value(
             meta_call,
             get_return_override=get_return_override,
@@ -1835,6 +1813,8 @@ class Checker:
             concrete, instance_type=instance_type
         ):
             return None
+        if not concrete.has_return_value():
+            return concrete.replace_return_value(instance_type)
         return concrete
 
     def _get_synthetic_constructor_signature(
@@ -2222,6 +2202,13 @@ class Checker:
                 runtime_instance_type = self._runtime_constructor_instance_value(
                     value.val
                 )
+                if _signature_uses_metaclass_call(cached_argspec) and not any(
+                    variant.has_return_value()
+                    for variant in _iter_signature_variants(cached_argspec)
+                ):
+                    argspec = _replace_signature_return(
+                        cached_argspec, runtime_instance_type
+                    )
                 runtime_constructor_sig: ConcreteSignature | None = None
                 runtime_metaclass_overrides_constructor = (
                     self._runtime_metaclass_call_overrides_constructor(
@@ -2517,13 +2504,40 @@ class Checker:
 
         elif isinstance(value, SubclassValue):
             if isinstance(value.typ, TypedValue):
+                if isinstance(value.typ, GenericValue) and value.typ.exact:
+                    origin = self.signature_from_value(
+                        TypedValue(value.typ.typ).class_object(),
+                        get_return_override=get_return_override,
+                        get_call_attribute=get_call_attribute,
+                    )
+                    if origin is None:
+                        return None
+                    params = self.get_type_parameters(value.typ.typ)
+                    return origin.substitute_typevars(
+                        typevar_map_from_varlike_pairs(zip(params, value.typ.args))
+                    )
                 if value.typ.typ is tuple:
                     # Probably an unknown namedtuple
                     return ANY_SIGNATURE
                 argspec = self.arg_spec_cache.get_argspec(
                     value.typ.typ, allow_synthetic_type=True
                 )
-                if argspec is None:
+                if argspec is None or argspec is ANY_SIGNATURE:
+                    if isinstance(value.typ.typ, ClassOwner):
+                        synthetic = self.get_synthetic_class(value.typ.typ)
+                        # During class analysis the constructor may not yet
+                        # be declared. Don't assume an empty constructor.
+                        allocator = get_synthetic_member_initializer(
+                            self.make_type_object(value.typ.typ), "__new__"
+                        )
+                        if synthetic is not None and isinstance(
+                            allocator, CallableValue
+                        ):
+                            return self.signature_from_value(
+                                synthetic,
+                                get_return_override=get_return_override,
+                                get_call_attribute=get_call_attribute,
+                            )
                     return ANY_SIGNATURE
                 return argspec
             else:

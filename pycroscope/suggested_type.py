@@ -436,6 +436,8 @@ def prepare_type(value: Value, ctx: CanAssignContext | None = None) -> Value:
 
 
 def _prepare_simple_type(value: SimpleType, ctx: CanAssignContext | None) -> Value:
+    if isinstance(value, TypedValue) and value.exact:
+        value = value.with_exact(False)
     if isinstance(value, SequenceValue):
         if value.typ is tuple:
             members = value.get_member_sequence()

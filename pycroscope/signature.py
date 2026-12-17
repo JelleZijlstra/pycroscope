@@ -327,7 +327,7 @@ def promote_constructor_type_arg(value: Value) -> Value:
         return unite_values(
             *[promote_constructor_type_arg(subval) for subval in value.vals]
         )
-    if isinstance(value, TypedValue):
+    if isinstance(value, TypedValue) and not value.exact:
         if value.typ is float:
             return TypedValue(float) | TypedValue(int)
         if value.typ is complex:
@@ -346,6 +346,8 @@ def _widen_constructor_typevar_solution(
         return unite_values(
             *[_widen_constructor_typevar_solution(subval) for subval in value.vals]
         )
+    if isinstance(value, TypedValue):
+        value = value.with_exact(False)
     return promote_constructor_type_arg(value)
 
 
@@ -1726,8 +1728,17 @@ class Signature:
                 if param_name == self._return_key:
                     continue
                 param = inference_signature.parameters[param_name]
+                argument = bound_args[param_name][1]
+                if self.self_param is not None and param_name == next(
+                    iter(self.parameters)
+                ):
+                    argument = argument._replace(
+                        value=self._receiver_for_inference(
+                            param.annotation, argument.value
+                        )
+                    )
                 bounds_map, _, _ = self._check_param_type_compatibility(
-                    param, bound_args[param_name][1], ctx
+                    param, argument, ctx
                 )
                 if bounds_map is None:
                     return self.get_default_return()
@@ -2393,6 +2404,19 @@ class Signature:
         if render_pos_only_separator:
             yield "/"
 
+    def _receiver_for_inference(self, annotation: Value, receiver: Value) -> Value:
+        # A method annotated with self: T where T is bound to the enclosing
+        # class has the same receiver semantics as typing.Self.
+        if (
+            self.self_param is not None
+            and self.bound_receiver_param_name is None
+            and isinstance(annotation, TypeVarValue)
+            and annotation.typevar_param.bound == self.self_param.bound
+            and isinstance(receiver, TypedValue)
+        ):
+            return receiver.with_exact(False)
+        return receiver
+
     def bind_self(
         self,
         *,
@@ -2427,7 +2451,10 @@ class Signature:
             return None
         if self_annotation_value is not None:
             tv_map = relations.get_tv_map(
-                self_annotation, self_annotation_value, Relation.ASSIGNABLE, ctx
+                self_annotation,
+                self._receiver_for_inference(self_annotation, self_annotation_value),
+                Relation.ASSIGNABLE,
+                ctx,
             )
             if isinstance(tv_map, CanAssignError):
                 return None
@@ -3545,17 +3572,12 @@ def _widen_typevartuple_inferred_simple_value(value: SimpleType) -> Value:
                 ],
             )
         return value
-    elif isinstance(value, KnownValue):
-        if isinstance(value.val, float):
-            return TypedValue(float) | TypedValue(int)
-        if isinstance(value.val, complex):
-            return TypedValue(complex) | TypedValue(float) | TypedValue(int)
-        return TypedValue(type(value.val))
+    elif isinstance(value, (KnownValue, TypedValue)):
+        return relations.widen_inferred_literal_or_exact(value)
     elif isinstance(
         value,
         (
             AnyValue,
-            TypedValue,
             SubclassValue,
             SyntheticClassObjectValue,
             SyntheticModuleValue,

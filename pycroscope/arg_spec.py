@@ -370,7 +370,8 @@ def _get_callable_owner(callable_obj: object | None) -> type | None:
         member = inspect.getattr_static(owner, qualname_parts[-1])
     except AttributeError:
         return None
-    if isinstance(member, staticmethod):
+    # Python wraps __new__ as a staticmethod, but its annotations can use Self.
+    if isinstance(member, staticmethod) and qualname_parts[-1] != "__new__":
         return None
     return owner if isinstance(owner, type) else None
 

@@ -394,43 +394,13 @@ def _has_relation_impl(
         left = replace_known_sequence_value(left, ctx)
     if isinstance(right, KnownValue):
         right = replace_known_sequence_value(right, ctx)
-
-    if isinstance(left, SyntheticClassObjectValue):
-        if isinstance(right, SyntheticClassObjectValue) and left == right:
-            return {}
-        if isinstance(right, SubclassValue) and isinstance(left.class_type, TypedValue):
-            return _has_relation(
-                SubclassValue(_specialized_synthetic_class_type(left, ctx)),
-                right,
-                relation_ctx,
-            )
-        return CanAssignError(f"{right} is not {relation.description} {left}")
-    if isinstance(right, SyntheticClassObjectValue):
-        if isinstance(right.class_type, TypedDictValue):
-            if isinstance(left, SubclassValue):
-                return CanAssignError(f"{right} is not {relation.description} {left}")
-            return _has_relation(left, TypedValue(type), relation_ctx)
-        if isinstance(left, SubclassValue) and isinstance(right.class_type, TypedValue):
-            return _has_relation(
-                left,
-                SubclassValue(_specialized_synthetic_class_type(right, ctx)),
-                relation_ctx,
-            )
-        if isinstance(left, CallableValue):
-            signature = ctx.signature_from_value(right)
-            if signature is None:
-                return CanAssignError(f"{right} is not a callable type")
-            if isinstance(signature, pycroscope.signature.BoundMethodSignature):
-                signature = signature.get_signature(ctx=ctx)
-                if signature is None:
-                    return CanAssignError(f"{right} is not a callable type")
-            return _has_relation(left, CallableValue(signature), relation_ctx)
-        elif isinstance(left, TypedValue) and left.get_type_object(
-            ctx
-        ).is_assignable_to_type(type):
-            return {}
-        else:
-            return _has_relation(left, SubclassValue(right.class_type), relation_ctx)
+        if (
+            isinstance(left, TypedValue)
+            and left.exact
+            and isinstance(right, SequenceValue)
+            and right.typ is tuple
+        ):
+            right = SequenceValue(tuple, right.members, exact=True)
 
     # TypeVarValue
     if inferables is not None:
@@ -601,6 +571,43 @@ def _has_relation_impl(
             bounds_maps.append(custom_can_assign)
         return unify_bounds_maps(bounds_maps)
 
+    if isinstance(left, SyntheticClassObjectValue):
+        if isinstance(right, SyntheticClassObjectValue) and left == right:
+            return {}
+        if isinstance(right, SubclassValue) and isinstance(right.typ, TypedValue):
+            if (
+                right.typ.typ == left.class_type.typ
+                and right.typ.get_type_object(ctx).is_final()
+            ):
+                return {}
+        return CanAssignError(f"{right} is not {relation.description} {left}")
+    if isinstance(right, SyntheticClassObjectValue):
+        if isinstance(right.class_type, TypedDictValue):
+            if isinstance(left, SubclassValue):
+                return CanAssignError(f"{right} is not {relation.description} {left}")
+            return _has_relation(left, TypedValue(type), relation_ctx)
+        if isinstance(left, SubclassValue) and isinstance(right.class_type, TypedValue):
+            return _has_relation(
+                left,
+                SubclassValue(_specialized_synthetic_class_type(right, ctx)),
+                relation_ctx,
+            )
+        if isinstance(left, CallableValue):
+            signature = ctx.signature_from_value(right)
+            if signature is None:
+                return CanAssignError(f"{right} is not a callable type")
+            if isinstance(signature, pycroscope.signature.BoundMethodSignature):
+                signature = signature.get_signature(ctx=ctx)
+                if signature is None:
+                    return CanAssignError(f"{right} is not a callable type")
+            return _has_relation(left, CallableValue(signature), relation_ctx)
+        elif isinstance(left, TypedValue) and left.get_type_object(
+            ctx
+        ).is_assignable_to_type(type):
+            return {}
+        else:
+            return _has_relation(left, SubclassValue(right.class_type), relation_ctx)
+
     # TypeFormValue
     if isinstance(left, TypeFormValue):
         return _can_assign_type_form(left.inner_type, right, ctx)
@@ -708,16 +715,6 @@ def _has_relation_impl(
                     f"{right} is not {relation.description} {left}", children=errors
                 )
             return intersect_bounds_maps(bounds_maps)
-        # A less precise arm must not make an immutable field writable.
-        if isinstance(left, TypedValue):
-            protocol = left.get_type_object(ctx)
-            for name in protocol.get_protocol_members():
-                if intersection_has_final_member(right, name, ctx):
-                    symbol = protocol.get_declared_symbol_from_mro(name, ctx)
-                    if symbol is not None and symbol.is_writable:
-                        return CanAssignError(
-                            f"Protocol requires writable attribute {name!r}"
-                        )
         # At least one member must be a subtype
         bounds_maps = []
         errors = []
@@ -975,6 +972,12 @@ def _has_relation_impl(
             return CanAssignError(f"{right} is not {relation.description} {left}")
     if isinstance(right, SubclassValue):
         if isinstance(left, KnownValue):
+            if (
+                isinstance(right.typ, TypedValue)
+                and right.typ.typ is left.val
+                and right.typ.get_type_object(ctx).is_final()
+            ):
+                return {}
             return CanAssignError(f"{right} is not {relation.description} {left}")
         elif isinstance(left, TypedValue):
             left_tobj = left.get_type_object(ctx)
@@ -999,6 +1002,22 @@ def _has_relation_impl(
                 assert_never(right.typ)
         else:
             return CanAssignError(f"{right} is not {relation.description} {left}")
+
+    if isinstance(left, TypedValue) and left.exact:
+        if isinstance(right, KnownValue):
+            if type(right.val) is not left.typ:
+                return CanAssignError(f"{right} does not have type {left}")
+        elif not (
+            isinstance(right, TypedValue)
+            and right.typ == left.typ
+            and (
+                right.exact
+                or isinstance(right, DictIncompleteValue)
+                or (isinstance(right, SequenceValue) and right.typ is not tuple)
+                or right.get_type_object(ctx).is_final()
+            )
+        ):
+            return CanAssignError(f"{right} does not have type {left}")
 
     # Special case for thrift enums
     if isinstance(left, TypedValue):
@@ -2138,12 +2157,20 @@ def _widen_typevartuple_bound_member(value: Value) -> Value:
                 ],
             )
         return value
+    return widen_inferred_literal_or_exact(value)
+
+
+def widen_inferred_literal_or_exact(value: Value) -> Value:
     if isinstance(value, KnownValue):
-        if isinstance(value.val, float):
-            return TypedValue(float) | TypedValue(int)
-        if isinstance(value.val, complex):
-            return TypedValue(complex) | TypedValue(float) | TypedValue(int)
-        return TypedValue(type(value.val))
+        value = TypedValue(type(value.val))
+    elif isinstance(value, TypedValue) and value.exact:
+        value = value.with_exact(False)
+    else:
+        return value
+    if value.typ is float:
+        return TypedValue(float) | TypedValue(int)
+    if value.typ is complex:
+        return TypedValue(complex) | TypedValue(float) | TypedValue(int)
     return value
 
 
@@ -2579,19 +2606,6 @@ def _intersect_predicate(
     return gradualize(inters)
 
 
-def intersection_has_final_member(
-    value: IntersectionValue, name: str, ctx: CanAssignContext
-) -> bool:
-    """A writable arm cannot override a Final declaration in another arm."""
-    for member in value.vals:
-        typ = replace_fallback(member)
-        if isinstance(typ, TypedValue):
-            symbol = typ.get_type_object(ctx).get_declared_symbol_from_mro(name, ctx)
-            if symbol is not None and symbol.is_final:
-                return True
-    return False
-
-
 def intersect_multi(values: Sequence[Value], ctx: CanAssignContext) -> GradualType:
     """Intersect multiple values."""
     if not values:
@@ -2966,26 +2980,30 @@ def _intersect_simple_types(
 
 
 def _intersect_fixed_tuple(
-    fixed: SequenceValue, other: TypedValue, ctx: CanAssignContext
+    fixed: Sequence[Value], other: TypedValue, ctx: CanAssignContext
 ) -> TypeOrIrreducible:
     if isinstance(other, SequenceValue):
-        elements = other.get_member_sequence()
-        if elements is not None:
-            if len(elements) != len(fixed.members):
-                return NO_RETURN_VALUE
-        elif len(other.members) == 1:
-            _, repeated = other.members[0]
-            if isinstance(repeated, TypeVarTupleValue):
-                return Irreducible
-            elements = [repeated] * len(fixed.members)
-        else:
+        required = sum(not is_many for is_many, _ in other.members)
+        if required > len(fixed):
+            return NO_RETURN_VALUE
+        if len(other.members) - required > 1:
             return Irreducible
+        elements: list[Value] = []
+        for is_many, member in other.members:
+            if not is_many:
+                elements.append(member)
+            elif isinstance(member, TypeVarTupleValue):
+                return Irreducible
+            else:
+                elements.extend([member] * (len(fixed) - required))
+        if len(elements) != len(fixed):
+            return NO_RETURN_VALUE
     elif isinstance(other, GenericValue):
-        elements = [other.get_arg(0)] * len(fixed.members)
+        elements = [other.get_arg(0)] * len(fixed)
     else:
-        return fixed
+        return SequenceValue(tuple, [(False, member) for member in fixed])
     members = []
-    for (_, member), element in zip(fixed.members, elements):
+    for member, element in zip(fixed, elements):
         result = intersect_values(member, element, ctx)
         if result is NO_RETURN_VALUE:
             return NO_RETURN_VALUE
@@ -2997,19 +3015,37 @@ def _intersect_typed(
     left: TypedValue, right: TypedValue, ctx: CanAssignContext
 ) -> TypeOrIrreducible:
     if left.typ is tuple and right.typ is tuple:
-        if isinstance(left, SequenceValue) and left.get_member_sequence() is not None:
-            return _intersect_fixed_tuple(left, right, ctx)
-        if isinstance(right, SequenceValue) and right.get_member_sequence() is not None:
-            return _intersect_fixed_tuple(right, left, ctx)
+        if isinstance(left, SequenceValue):
+            fixed = left.get_member_sequence()
+            if fixed is not None:
+                return _intersect_fixed_tuple(fixed, right, ctx)
+        if isinstance(right, SequenceValue):
+            fixed = right.get_member_sequence()
+            if fixed is not None:
+                return _intersect_fixed_tuple(fixed, left, ctx)
 
     if isinstance(left, TypedDictValue) and isinstance(right, TypedDictValue):
         return _intersect_typeddict(left, right, ctx)
 
     left_tobj = left.get_type_object(ctx)
     right_tobj = right.get_type_object(ctx)
-    if left_tobj.is_final() and not left_tobj.is_assignable_to_type(right_tobj.typ):
+    if left.exact and right.exact and left.typ != right.typ:
+        return NO_RETURN_VALUE
+    # An identity guard supplies the class while the existing type supplies
+    # the generic arguments or tuple shape.
+    if left.typ == right.typ:
+        for value, other in ((left, right), (right, left)):
+            if value.exact and type(value) is TypedValue:
+                refined = other.with_exact(True)
+                if refined.exact:
+                    return refined
+    if (left.exact or left_tobj.is_final()) and not left_tobj.is_assignable_to_type(
+        right_tobj.typ
+    ):
         return _intersect_final(left, right, ctx)
-    if right_tobj.is_final() and not right_tobj.is_assignable_to_type(left_tobj.typ):
+    if (right.exact or right_tobj.is_final()) and not right_tobj.is_assignable_to_type(
+        left_tobj.typ
+    ):
         return _intersect_final(right, left, ctx)
 
     # If both types are nominal and are real (non-synthetic) types, we can mirror CPython's logic

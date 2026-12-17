@@ -73,6 +73,7 @@ from .stacked_scopes import (
     ConstraintType,
     OrConstraint,
     PredicateProvider,
+    TypeOfConstraint,
     VarnameWithOrigin,
     annotate_with_constraint,
 )
@@ -2498,8 +2499,10 @@ def _subclasses_impl(ctx: CallContext) -> Value:
     return GenericValue(list, [TypedValue(type)])
 
 
-def _type_impl(ctx: CallContext) -> Value:
-    return ctx.vars["object"].get_type_value(ctx.visitor)
+def _type_impl(ctx: CallContext) -> ImplReturn:
+    varname = ctx.varname_for_arg("object")
+    constraint = NULL_CONSTRAINT if varname is None else TypeOfConstraint(varname)
+    return ImplReturn(ctx.vars["object"].get_type_value(ctx.visitor), constraint)
 
 
 def _assert_is_impl(ctx: CallContext) -> ImplReturn:

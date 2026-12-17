@@ -71,6 +71,7 @@ from .error_code import Error, ErrorCode
 from .extensions import (
     AsynqCallable,
     CustomCheck,
+    Exact,
     ExternalType,
     Intersection,
     NoReturnGuard,
@@ -872,6 +873,9 @@ def _type_from_runtime_inner(val: Any, ctx: Context) -> Value:
         return _typeddict_from_runtime(val, ctx)
     elif val is AsynqCallable:
         return CallableValue(Signature.make([ELLIPSIS_PARAM], is_asynq=True))
+    elif val is Exact:
+        ctx.show_error("Exact[] is missing an argument")
+        return AnyValue(AnySource.error)
     elif val is Intersection:
         ctx.show_error("Intersection[] is missing arguments")
         return AnyValue(AnySource.error)
@@ -2575,7 +2579,7 @@ def _get_typeddict_value(
     return TypedDictEntry(required=required, readonly=readonly, typ=val)
 
 
-def _eval_forward_ref(val: str, ctx: Context) -> AnnotationExpr:
+def _parse_forward_ref(val: str, ctx: Context) -> ast.expr | None:
     parse_source = val
     if "\n" in val or "\r" in val:
         # Per the typing spec, multiline string annotations are parsed as if
@@ -2585,13 +2589,20 @@ def _eval_forward_ref(val: str, ctx: Context) -> AnnotationExpr:
         tree = ast.parse(parse_source, mode="eval")
     except SyntaxError:
         ctx.show_error(f"Syntax error in type annotation: {val}")
-        return AnnotationExpr(ctx, AnyValue(AnySource.error))
+        return None
 
     node = ctx.get_error_node()
     if node is not None and hasattr(node, "lineno") and node.lineno > 1:
         ast.increment_lineno(tree, node.lineno - 1)
+    return tree.body
+
+
+def _eval_forward_ref(val: str, ctx: Context) -> AnnotationExpr:
+    node = _parse_forward_ref(val, ctx)
+    if node is None:
+        return AnnotationExpr(ctx, AnyValue(AnySource.error))
     with override(ctx, "in_string_annotation", True):
-        return _annotation_expr_from_ast(tree.body, ctx)
+        return _annotation_expr_from_ast(node, ctx)
 
 
 def _annotation_expr_from_value(value: Value, ctx: Context) -> AnnotationExpr:
@@ -3165,6 +3176,10 @@ def _type_from_subscripted_value(
         return _make_intersection_value(
             [_type_from_value(subval, ctx) for subval in members], ctx
         )
+    elif root is Exact:
+        if not _require_exact_argument_count(members, 1, "Exact", ctx):
+            return AnyValue(AnySource.error)
+        return _make_exact(members[0], ctx)
     elif root is Not:
         if not _require_exact_argument_count(members, 1, "Not", ctx):
             return AnyValue(AnySource.error)
@@ -3904,6 +3919,10 @@ def _value_of_origin_args(
         if not _require_exact_argument_count(args, 1, "Unpack", ctx):
             return AnyValue(AnySource.error)
         return _type_from_runtime(args[0], ctx)
+    if origin is Exact:
+        if not _require_exact_argument_count(args, 1, "Exact", ctx):
+            return AnyValue(AnySource.error)
+        return _make_exact(KnownValue(args[0]), ctx)
     if origin is type:
         if not args:
             return TypedValue(type)
@@ -4039,6 +4058,32 @@ def _value_of_origin_args(
             f"Unrecognized annotation {origin}[{', '.join(map(repr, args))}]"
         )
         return AnyValue(AnySource.error)
+
+
+def _make_exact(member: Value, ctx: Context) -> Value:
+    if isinstance(member, KnownValue) and isinstance(member.val, str):
+        node = _parse_forward_ref(member.val, ctx)
+        if node is None:
+            return AnyValue(AnySource.error)
+        with override(ctx, "in_string_annotation", True):
+            member = value_from_ast(node, ctx)
+    # Ordinary numeric annotations expand to unions before we can refine them.
+    if isinstance(member, KnownValue) and (
+        member.val is float or member.val is complex
+    ):
+        return TypedValue(member.val, exact=True)
+    value = _type_from_value(member, ctx)
+    if isinstance(value, KnownValue) and value.val is None:
+        return value
+    if isinstance(value, TypedValue):
+        refined = value.with_exact(True)
+        if refined.exact and (
+            ctx.can_assign_ctx is None
+            or not refined.get_type_object(ctx.can_assign_ctx).is_protocol()
+        ):
+            return refined
+    ctx.show_error(f"Exact requires a non-protocol class, got {value}")
+    return AnyValue(AnySource.error)
 
 
 def _maybe_typed_value(val: ClassKey) -> Value:

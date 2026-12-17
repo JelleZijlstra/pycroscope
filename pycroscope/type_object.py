@@ -257,16 +257,21 @@ class AttributePolicy:
 
     def get_self_value(self, ctx: CanAssignContext, *, is_metaclass: bool) -> Value:
         """Value to be used for specializing typing.Self."""
-        if self.self_value is not None:
-            return self.self_value
-        if is_metaclass:
-            return self.get_receiver_class(ctx)
-        else:
-            return self.get_receiver_instance(ctx)
+        value = self.self_value
+        if value is None:
+            value = (
+                self.get_receiver_class(ctx)
+                if is_metaclass
+                else self.get_receiver_instance(ctx)
+            )
+        # Self binds to the class, so a parameter of type Self still accepts subclasses.
+        return value.with_exact(False) if isinstance(value, TypedValue) else value
 
 
 def instance_type_to_class_type(value: Value) -> Value:
     match value:
+        case TypedValue(exact=True):
+            return value.class_object()
         case TypedValue():
             return SubclassValue(value)
         case KnownValue(val=val):
@@ -548,6 +553,7 @@ class TypeObject:
     _declared_type_params: tuple[TypeParam, ...] | None
     _computing_declared_type_params: bool
     _declared_type_params_explicit: bool
+    _declared_final: bool
     _is_final: bool | None
     _is_disjoint_base: bool | None
     _directly_disjoint_base: bool | None
@@ -580,6 +586,7 @@ class TypeObject:
         self._declared_type_params = None
         self._computing_declared_type_params = False
         self._declared_type_params_explicit = False
+        self._declared_final = False
         self._is_final = None
         self._is_disjoint_base = None
         self._directly_disjoint_base = None
@@ -690,6 +697,11 @@ class TypeObject:
     def _compute_is_final(self) -> bool:
         if isinstance(self.typ, ClassOwner):
             return self._checker.ts_finder.is_final(_typeshed_key(self.typ))
+        # Enums with members are implicitly final.
+        if safe_issubclass(self.typ, enum.Enum) and safe_getattr(
+            self.typ, "__members__", None
+        ):
+            return True
         return self._checker.ts_finder.is_final(
             _typeshed_key(self.typ)
         ) or safe_getattr(self.typ, "__final__", False)
@@ -1180,6 +1192,42 @@ class TypeObject:
             return TypedValue(type(self.typ))
         return TypedValue(type)  # placeholder
 
+    def get_metaclass_call(self) -> Value | None:
+        """Look up an unbound metaclass __call__ override, including inherited ones."""
+        if isinstance(self.typ, type):
+            return self._declared_metaclass_call()
+        # Synthetic classes don't yet inherit get_metaclass() from bases.
+        for entry in self.get_mro():
+            if entry.is_virtual:
+                continue
+            if entry.tobj is None:
+                return AnyValue(AnySource.inference)
+            call = entry.tobj._declared_metaclass_call()
+            if call is not None:
+                return call
+        return None
+
+    def _declared_metaclass_call(self) -> Value | None:
+        metaclass = self.get_metaclass()
+        if isinstance(metaclass, AnyValue):
+            return metaclass
+        if metaclass.typ is type:
+            return None
+        meta = metaclass.get_type_object(self._checker)
+        if meta.has_any_base():
+            return AnyValue(AnySource.inference)
+        runtime, stub = meta._select_declared_attribute("__call__")
+        selected = runtime
+        if stub is not None and (
+            runtime is None or stub.mro_index <= runtime.mro_index
+        ):
+            selected = stub
+        if selected is None:
+            return AnyValue(AnySource.inference)
+        if selected.owner.typ is type:
+            return None
+        return selected.symbol.initializer or AnyValue(AnySource.inference)
+
     def set_metaclass(self, metaclass: MroValue) -> None:
         self._metaclass = metaclass
 
@@ -1285,7 +1333,12 @@ class TypeObject:
             self._checker.make_type_object(base), substitutions
         )
 
+    def mark_final(self) -> None:
+        self._declared_final = True
+
     def is_final(self) -> bool:
+        if self._declared_final:
+            return True
         if self._is_final is None:
             self._is_final = self._compute_is_final()
         return self._is_final
@@ -1488,12 +1541,17 @@ class TypeObject:
         # TODO: Revisit whether __class__ and __dict__ should remain bespoke
         # get_attribute() special cases instead of falling out of general lookup.
         if not policy.on_class and name == "__class__":
+            class_value = (
+                policy.receiver.class_object()
+                if isinstance(policy.receiver, TypedValue) and policy.receiver.exact
+                else AnyValue(AnySource.inference)
+            )
             return TypeObjectAttribute(
                 name=name,
-                value=AnyValue(AnySource.inference),
-                declared_value=AnyValue(AnySource.inference),
-                raw_value=AnyValue(AnySource.inference),
-                symbol=ClassSymbol(initializer=AnyValue(AnySource.inference)),
+                value=class_value,
+                declared_value=class_value,
+                raw_value=class_value,
+                symbol=ClassSymbol(initializer=class_value),
                 owner=self,
                 is_property=False,
                 is_metaclass_owner=False,

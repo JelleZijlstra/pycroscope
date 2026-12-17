@@ -6,6 +6,62 @@ from .test_node_visitor import assert_passes
 
 
 class TestConstructors(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_inherited_new_self(self):
+        from typing_extensions import Self, assert_type
+
+        class Base:
+            def __new__(cls, x: int) -> Self:
+                return super().__new__(cls)
+
+        class Child(Base):
+            pass
+
+        def check(cls: type[Base]) -> None:
+            assert_type(Base(1), Base)
+            assert_type(Child(1), Child)
+            assert_type(cls(1), Base)
+            Child("bad")  # E: incompatible_argument
+            cls("bad")  # E: incompatible_argument
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_inherited_metaclass_call(self):
+        from typing_extensions import assert_type
+
+        class Meta(type):
+            def __call__(self, x: str) -> bytes:
+                return x.encode()
+
+        class DerivedMeta(Meta):
+            pass
+
+        class Base(metaclass=DerivedMeta):
+            def __init__(self, x: int) -> None:
+                pass
+
+        class Child(Base):
+            pass
+
+        def check() -> None:
+            assert_type(Base("x"), bytes)
+            assert_type(Child("x"), bytes)
+            Child(1)  # E: incompatible_argument
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_unannotated_metaclass_return(self):
+        from typing_extensions import assert_type
+
+        class Meta(type):
+            def __call__(self):
+                return super().__call__()
+
+        class C(metaclass=Meta):
+            pass
+
+        def check() -> None:
+            assert_type(C(), C)
+            C(1)  # E: incompatible_call
+
     def test_hasattr_constructor_does_not_add_object_overload(self):
         errors = self._run_str(
             """
