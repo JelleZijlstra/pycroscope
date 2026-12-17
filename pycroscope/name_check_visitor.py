@@ -9950,14 +9950,39 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     if sys.version_info >= (3, 14):
 
         def visit_TemplateStr(self, node: ast.TemplateStr) -> Value:
-            self._generic_visit_list(node.values)
-            return TypedValue(Template)
+            # Template keeps empty strings before, between and after interpolations.
+            strings = [""]
+            interpolations = []
+            values = []
+            for part in self._generic_visit_list(node.values):
+                if isinstance(part, KnownValue) and isinstance(part.val, str):
+                    strings[-1] += part.val
+                else:
+                    interpolations.append((False, part))
+                    values.append((False, self.get_attribute_from_value(part, "value")))
+                    strings.append("")
+            fields = self.checker.make_anonymous_protocol(
+                strings=KnownValue(tuple(strings)),
+                interpolations=SequenceValue(tuple, interpolations),
+                values=SequenceValue(tuple, values),
+            )
+            return IntersectionValue((TypedValue(Template), fields))
 
         def visit_Interpolation(self, node: ast.Interpolation) -> Value:
-            self.visit(node.value)
-            if node.format_spec is not None:
+            value = self.visit(node.value)
+            spec = (
                 self.visit(node.format_spec)
-            return TypedValue(Interpolation)
+                if node.format_spec is not None
+                else KnownValue("")
+            )
+            conversion = None if node.conversion == -1 else chr(node.conversion)
+            fields = self.checker.make_anonymous_protocol(
+                value=value,
+                expression=KnownValue(node.str),
+                conversion=KnownValue(conversion),
+                format_spec=spec,
+            )
+            return IntersectionValue((GenericValue(Interpolation, [value]), fields))
 
     def visit_FormattedValue(self, node: ast.FormattedValue) -> Value:
         val = self.visit(node.value)

@@ -471,6 +471,13 @@ class ClassOwner:
         return hash(self.identity)
 
 
+@dataclass(frozen=True)
+class AnonymousProtocol(ClassOwner):
+    """A structural type parameterized by the types of its read-only fields."""
+
+    fields: tuple[str, ...]
+
+
 def class_owner_from_qualname(
     module: str, qualname: str, *, identity: ast.AST | str | None = None
 ) -> ClassOwner:
@@ -2418,6 +2425,11 @@ class GenericValue(TypedValue):
         self.weak = weak
 
     def __str__(self) -> str:
+        if isinstance(self.typ, AnonymousProtocol):
+            fields = ", ".join(
+                f"{name}: {arg}" for name, arg in zip(self.typ.fields, self.args)
+            )
+            return f"Protocol[{{{fields}}}]"
         if self.typ is tuple:
             args = [*self.args, "..."]
         else:

@@ -4437,12 +4437,93 @@ class TestTemplateStrings(TestNameCheckVisitorBase):
             from string.templatelib import Template
             from typing import assert_type
 
+            def consume(message: Template) -> None:
+                pass
+
             def greet(x: str, width: int) -> None:
-                assert_type(t"Hi {x}", Template)
-                assert_type(t"{x!r:>{width}}", Template)
-                assert_type(t"plain", Template)
+                consume(t"Hi {x}")
+                assert_type(t"Hi {x}", Template)  # E: inference_failure
+                consume(t"{x!r:>{width}}")
+                consume(t"plain")
                 print(t"{missing}")  # E: undefined_name
                 print(t"{x:{missing_width}}")  # E: undefined_name
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 14))
+    def test_template_contents(self):
+        self.assert_passes(
+            """
+            from string.templatelib import Interpolation
+            from typing import Literal, assert_type
+
+            def consume(
+                parts: tuple[Interpolation[str], Interpolation[int]],
+                values: tuple[str, int],
+                name: str,
+                count: int,
+                literal: tuple[Literal[42]],
+            ) -> None:
+                pass
+
+            def show(name: str, count: int, width: int) -> None:
+                message = t"Hi {name!r}{count:03d}!"
+                assert_type(message.strings, tuple[Literal["Hi "], Literal[""], Literal["!"]])
+                first, second = message.interpolations
+                consume(
+                    message.interpolations, message.values, first.value, second.value,
+                    t"{42!s}".values,
+                )
+                assert_type(first.expression, Literal["name"])
+                assert_type(first.conversion, Literal["r"])
+                assert_type(first.format_spec, Literal[""])
+                assert_type(second.conversion, None)
+                assert_type(second.format_spec, Literal["03d"])
+                assert_type(t"{count:{width}}".interpolations[0].format_spec, str)
+                assert_type(t"{count}".strings, tuple[Literal[""], Literal[""]])
+                assert_type(t"".strings, tuple[Literal[""]])
+                assert_type(t"{count=}".strings, tuple[Literal["count="], Literal[""]])
+                print(message.values[2])  # E: incompatible_call
+                assert_type(t"plain".values, tuple[()])
+                assert_type(t"plain".interpolations, tuple[()])
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 14))
+    def test_template_attribute_access(self):
+        self.assert_passes(
+            """
+            from string.templatelib import Template
+            from typing import Literal, Protocol, assert_type
+
+            class EmptySegments(Protocol):
+                @property
+                def strings(self) -> tuple[Literal[""], Literal[""]]: ...
+
+            def read(message: EmptySegments) -> None:
+                pass
+
+            def consume(values: tuple[int]) -> None:
+                pass
+
+            def show(count: int) -> None:
+                message = t"{count}"
+                read(message)
+                read(t"prefix {count}")  # E: incompatible_argument
+                if isinstance(message, Template):
+                    consume(message.values)
+                match message:
+                    case Template(values=values):
+                        consume(values)
+                other = message if count else t"{'empty'}"
+                both: tuple[int] | tuple[Literal["empty"]] = other.values
+                print(both)
+                part = message.interpolations[0]
+                assert_type(part.expression, Literal["count"])
+                del part.expression  # E: incompatible_assignment
+                del message.interpolations  # E: incompatible_assignment
             """,
             run_in_both_module_modes=True,
         )

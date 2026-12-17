@@ -7,9 +7,20 @@ Classes declared with `NamedTuple` in stubs expose generated methods such as
 a `collections.namedtuple` class. Methods returning `Self`, such as `_replace`
 and `_make`, preserve the concrete subclass type.
 
-On Python 3.14 and later, pycroscope infers `string.templatelib.Template` for
-template strings such as `t"Hi {name}"`. It checks expressions in interpolations
+On Python 3.14 and later, pycroscope infers the intersection of
+`string.templatelib.Template` and an anonymous protocol describing the literal's
+read-only fields. This type is assignable to `Template` but more precise, so
+`assert_type(t"Hi {name}", Template)` can fail. Pycroscope checks expressions in interpolations
 and format specifications, including both `value` and `width` in `t"{value:{width}}"`.
+
+For a template literal, pycroscope tracks the individual elements of `.strings`,
+`.values`, and `.interpolations`. For example, if `name` is a `str` and `count` is
+an `int`, then `t"{name}: {count!r}".values` is assignable to `tuple[str, int]`.
+The interpolation stores the conversion separately from the original value.
+When the installed stubs declare `Template.values` as `tuple[Any, ...]`, the
+inferred type retains that `Any` in each position, giving
+`tuple[Intersection[str, Any], Intersection[int, Any]]`. With
+`tuple[object, ...]` in the stubs, the inferred type is `tuple[str, int]`.
 
 ## Extensions
 
