@@ -31,7 +31,7 @@ from .input_sig import assert_input_sig, coerce_paramspec_specialization_to_inpu
 from .node_visitor import Failure
 from .options import Options
 from .reexport import ImplicitReexportTracker
-from .relations import infer_positional_generic_typevar_map, is_assignable
+from .relations import infer_positional_generic_typevar_map, is_assignable, is_subtype
 from .safe import (
     is_direct_namedtuple_class,
     is_typing_name,
@@ -55,6 +55,7 @@ from .signature import (
     SigParameter,
     as_concrete_signature,
     make_bound_method,
+    preprocess_args,
     promote_constructor_type_arg,
 )
 from .stacked_scopes import Composite
@@ -116,6 +117,7 @@ from .value import (
     iter_type_params_in_value,
     iter_typevar_map_items,
     replace_fallback,
+    replace_known_sequence_value,
     type_param_to_value,
     typevar_map_from_varlike_pairs,
     typevartuple_value_to_members,
@@ -1291,6 +1293,52 @@ class Checker:
         if type_params:
             return GenericValue(typ, _apply_type_parameter_defaults(type_params))
         return TypedValue(typ)
+
+    def refine_immutable_fields(
+        self,
+        result: TypedValue,
+        signature: MaybeSignature,
+        arguments: Sequence[Argument],
+    ) -> Value:
+        if not arguments:
+            return result
+        tobj = result.get_type_object(self)
+        names = tobj.get_immutable_constructor_fields()
+        if not names or tobj.get_metaclass_call() is not None:
+            return result
+        sig = as_concrete_signature(signature, self)
+        if not isinstance(sig, Signature):
+            return result
+        ctx = CheckCallContext(visitor=None, can_assign_ctx=self)
+        actual = preprocess_args(arguments, ctx)
+        if actual is None:
+            return result
+        bound = sig.bind_arguments(actual, ctx)
+        if bound is None:
+            return result
+        fields = {}
+        for name, (position, argument) in bound.items():
+            if name not in names or not isinstance(position, (int, str)):
+                continue
+            value = argument.value
+            # Freezing a field does not freeze the contents of a mutable literal.
+            container = replace_known_sequence_value(value)
+            if (
+                isinstance(container, GenericValue)
+                and container.weak
+                and container.typ in (list, dict, set)
+            ):
+                continue
+            declared = self.get_attribute_from_value(result, name)
+            if declared is UNINITIALIZED_VALUE or isinstance(value, AnyValue):
+                continue
+            if is_assignable(declared, value, self) and not is_subtype(
+                value, declared, self
+            ):
+                fields[name] = value
+        if not fields:
+            return result
+        return IntersectionValue((result, self.make_anonymous_protocol(**fields)))
 
     def constructor_returns_exact(
         self, result: TypedValue, arguments: Iterable[Argument]

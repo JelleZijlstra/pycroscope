@@ -5,6 +5,81 @@ from .test_node_visitor import assert_passes
 
 
 class TestDataclass(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_frozen_constructor_field_types(self):
+        from dataclasses import dataclass, field, replace
+
+        from typing_extensions import Literal, assert_type
+
+        @dataclass(frozen=True)
+        class Base:
+            kind: str
+
+        @dataclass(frozen=True)
+        class Event(Base):
+            count: int = 0
+            data: object = field(kw_only=True)
+
+        def consume(event: Event) -> None: ...
+
+        def check(data: bytes, other: Event, events: list[Event]) -> None:
+            event = Event("start", data=data)
+            consume(event)
+            print(other is event, event is other, events == [event])
+            assert_type(event.kind, Literal["start"])
+            assert_type(event.data, bytes)
+            assert_type(event.count, int)
+            assert_type(replace(event, kind="stop").kind, str)
+            either = event if data else Event("pause", data=data)
+            assert_type(replace(either, kind="stop").kind, str)
+            event.kind = "stop"  # E: incompatible_assignment
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_frozen_fields_do_not_freeze_contents(self):
+        from dataclasses import InitVar, dataclass
+
+        from typing_extensions import assert_type
+
+        @dataclass(frozen=True, slots=True)
+        class Batch:
+            items: list[int]
+            source: InitVar[str]
+
+        def check() -> None:
+            batch = Batch([1], "local")
+            batch.items.append(2)
+            assert_type(batch.items, list[int])
+            print(batch.source)  # E: undefined_attribute
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_constructor_field_types_can_change(self):
+        from dataclasses import dataclass
+
+        from typing_extensions import assert_type
+
+        @dataclass
+        class Mutable:
+            x: int
+
+        @dataclass(frozen=True)
+        class Custom:
+            x: int
+
+            def __init__(self, x: int) -> None:
+                object.__setattr__(self, "x", x + 1)
+
+        @dataclass(frozen=True)
+        class Adjusted:
+            x: int
+
+            def __post_init__(self) -> None:
+                object.__setattr__(self, "x", self.x + 1)
+
+        def check() -> None:
+            assert_type(Mutable(1).x, int)
+            assert_type(Custom(1).x, int)
+            assert_type(Adjusted(1).x, int)
+
     @assert_passes()
     def test_only_known_attributes(self):
         from dataclasses import dataclass

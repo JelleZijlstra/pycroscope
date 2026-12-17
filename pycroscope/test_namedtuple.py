@@ -10,6 +10,32 @@ from .test_node_visitor import assert_passes
 
 
 class TestNamedTuple(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_constructor_field_types(self):
+        from typing import NamedTuple
+
+        from typing_extensions import Literal, assert_type
+
+        class Event(NamedTuple):
+            kind: str
+            data: object
+            number: int = 0
+
+        def consume(event: Event) -> None: ...
+
+        def check(data: bytes) -> None:
+            event = Event(data=data, kind="start")
+            consume(event)
+            assert_type(event.kind, Literal["start"])
+            assert_type(event.data, bytes)
+            assert_type(event.number, int)
+            assert_type(event[0], Literal["start"])
+            assert_type(event[1:], tuple[bytes, int])
+            kind, payload, _ = event
+            assert_type(kind, Literal["start"])
+            assert_type(payload, bytes)
+            event.kind = "stop"  # E: incompatible_assignment
+
     @pytest.mark.parametrize("runtime_kind", [None, "direct", "subclass"])
     def test_stub_namedtuple_methods(self, monkeypatch, runtime_kind):
         if runtime_kind is not None:
@@ -63,7 +89,7 @@ class TestNamedTuple(TestNameCheckVisitorBase):
     def test_namedtuple_after_import_failure(self):
         from typing import ClassVar, Generic, NamedTuple, TypeVar
 
-        from typing_extensions import assert_type
+        from typing_extensions import Literal, assert_type
 
         from pycroscope.extensions import Exact
 
@@ -75,7 +101,7 @@ class TestNamedTuple(TestNameCheckVisitorBase):
             units: str = "meters"
 
         p = Point(1, 2)
-        assert_type(p.x, int)
+        assert_type(p.x, Literal[1])
         assert_type(p.units, str)
 
         class Property(NamedTuple, Generic[T]):
@@ -84,7 +110,9 @@ class TestNamedTuple(TestNameCheckVisitorBase):
 
         def capybara(x: float) -> None:
             pr = Property("", x)
-            assert_type(pr, Exact[Property[float]])
+            typed: Exact[Property[float]] = pr
+            assert_type(typed, Exact[Property[float]])
+            assert_type(pr.name, Literal[""])
             assert_type(pr[1], float)
             assert_type(pr.value, float)
             Property[str]("", 3.1)  # E: incompatible_argument
@@ -96,7 +124,9 @@ class TestNamedTuple(TestNameCheckVisitorBase):
 
         DefaultProperty[int]("", 3)
         default_pr = DefaultProperty("", 3)
-        assert_type(default_pr, Exact[DefaultProperty[int]])
+        typed_default: Exact[DefaultProperty[int]] = default_pr
+        assert_type(typed_default, Exact[DefaultProperty[int]])
+        assert_type(default_pr.value, Literal[3])
         assert_type(default_pr.units, str)
         DefaultProperty[int]("")  # E: incompatible_call
 
@@ -273,7 +303,7 @@ class TestNamedTuple(TestNameCheckVisitorBase):
         import inspect
         from typing import NamedTuple
 
-        from typing_extensions import assert_type
+        from typing_extensions import Literal, assert_type
 
         class Params(NamedTuple):
             x: int
@@ -282,7 +312,7 @@ class TestNamedTuple(TestNameCheckVisitorBase):
         def capybara() -> None:
             params = Params(1)
             inspect.signature(Params)
-            assert_type(params.x, int)
+            assert_type(params.x, Literal[1])
             assert_type(params.y, float)
 
     @assert_passes(allow_import_failures=True)
@@ -374,13 +404,15 @@ class TestNamedTuple(TestNameCheckVisitorBase):
         import collections
         from typing import Any
 
-        from typing_extensions import assert_type
+        from typing_extensions import Literal, assert_type
+
+        from pycroscope.extensions import Intersection
 
         def capybara():
             typ = collections.namedtuple("typ", "foo bar")
             t = typ(1, 2)
-            assert_type(t.foo, Any)
-            assert_type(t.bar, Any)
+            assert_type(t.foo, Intersection[Any, Literal[1]])
+            assert_type(t.bar, Intersection[Any, Literal[2]])
             print(t.baz)  # E: undefined_attribute
             typ(1, 2, 3)  # E: incompatible_call
             typ(1)  # E: incompatible_call
@@ -390,13 +422,13 @@ class TestNamedTuple(TestNameCheckVisitorBase):
 
         from typing import NamedTuple
 
-        from typing_extensions import assert_type
+        from typing_extensions import Literal, assert_type
 
         def capybara():
             typ = NamedTuple("typ", [("foo", int), ("bar", str)])
             t = typ(1, "x")
-            assert_type(t.foo, int)
-            assert_type(t.bar, str)
+            assert_type(t.foo, Literal[1])
+            assert_type(t.bar, Literal["x"])
             print(t.baz)  # E: undefined_attribute
             typ(1, "2", 3)  # E: incompatible_call
             typ(1)  # E: incompatible_call

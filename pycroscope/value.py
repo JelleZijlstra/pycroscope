@@ -4025,6 +4025,7 @@ class DataclassInfo:
     slots: bool
     kw_only_default: bool
     field_specifiers: tuple[Value, ...]
+    has_generated_init: bool = False
 
 
 @dataclass(frozen=True)
@@ -5052,6 +5053,18 @@ def tuple_members_from_value(
     if isinstance(value, TypeVarTupleBindingValue):
         return value.binding
     value = replace_known_sequence_value(value)
+    if isinstance(value, IntersectionValue):
+        # A named tuple's fields and positional elements are the same values.
+        # Read through the full intersection to include field refinements.
+        for member in value.vals:
+            if isinstance(member, TypedValue):
+                tobj = member.get_type_object(ctx)
+                if tobj.is_direct_namedtuple():
+                    return tuple(
+                        (False, ctx.get_attribute_from_value(value, field.name))
+                        for field in tobj.get_namedtuple_fields()
+                    )
+        return None
     if isinstance(value, SequenceValue) and value.typ is tuple:
         return value.members
     elif isinstance(value, TypedValue):

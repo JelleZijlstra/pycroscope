@@ -11,6 +11,19 @@ On Python 3.14 and later, pycroscope infers `string.templatelib.Template` for
 template strings such as `t"Hi {name}"`. It checks expressions in interpolations
 and format specifications, including both `value` and `width` in `t"{value:{width}}"`.
 
+For direct calls to named tuples and frozen `@dataclass` classes, pycroscope
+can narrow read-only fields to the types of the supplied arguments. For
+example, given a named tuple `Event` with fields `kind: str` and `data: object`,
+`Event("start", data)` has a `kind` of type `Literal["start"]`. Indexing and
+unpacking the named tuple preserve the same field types.
+
+The result is an intersection of the original instance type and an anonymous
+protocol describing the narrower fields. It remains assignable to the class,
+although an exact `assert_type` check against the original type may fail.
+Omitted fields keep their declared types. For frozen dataclasses, pycroscope
+requires a generated initializer and skips narrowing when a custom
+`__post_init__` could change the stored values.
+
 After a successful `hasattr(obj, "name")` check, pycroscope intersects the
 original type of `obj` with an anonymous protocol that exposes a readable
 `name` attribute of type `Any`. This lets you pass `obj` to a function that

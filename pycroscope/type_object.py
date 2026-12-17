@@ -1457,6 +1457,43 @@ class TypeObject:
                     return True
         return False
 
+    def get_immutable_constructor_fields(self) -> set[str]:
+        """Fields that store their corresponding arguments without conversion."""
+        if self.is_direct_namedtuple():
+            return {field.name for field in self.get_namedtuple_fields()}
+        info = self.get_direct_dataclass_info()
+        if info is None or not info.frozen or not info.has_generated_init:
+            return set()
+        if (
+            self.get_declared_symbol_with_owner("__post_init__", self._checker)
+            is not None
+        ):
+            return set()
+        allocator = self.get_allocator()
+        if allocator is None or allocator.owner.typ is not object:
+            return set()
+
+        names = set()
+        for field in self.get_dataclass_fields():
+            if not field.field_info.init:
+                continue
+            match = self.get_declared_symbol_with_owner(field.field_name, self._checker)
+            if match is None:
+                continue
+            owner, symbol = match
+            if symbol.is_initvar or symbol.is_classvar:
+                continue
+            # A descriptor can transform the argument in __set__.
+            local = owner.get_synthetic_declared_symbols().get(field.field_name)
+            if (
+                local is not None
+                and local.initializer is not None
+                and is_nonmethod_descriptor(local.initializer, self._checker)
+            ):
+                continue
+            names.add(field.field_name)
+        return names
+
     def is_direct_frozen_dataclass(self) -> bool:
         if (dataclass_info := self.get_direct_dataclass_info()) is not None:
             return dataclass_info.frozen is True

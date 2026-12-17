@@ -38,6 +38,7 @@ from .relations import (
     check_hashability,
     get_tv_map,
     has_relation,
+    intersect_multi,
     intersect_values,
     is_assignable,
     is_assignable_with_reason,
@@ -82,6 +83,7 @@ from .value import (
     NO_RETURN_VALUE,
     UNINITIALIZED_VALUE,
     AnnotatedValue,
+    AnonymousProtocol,
     AnySource,
     AnyValue,
     CallableValue,
@@ -4309,6 +4311,26 @@ def get_default_argspecs() -> dict[object, ConcreteSignature]:
     return result
 
 
+def _dataclass_replace_impl(ctx: CallContext) -> Value:
+    # The stub returns the input type, but a replacement may change any
+    # of the field values that were inferred at construction.
+    results = []
+    for result in flatten_values(ctx.inferred_return_value):
+        if isinstance(result, IntersectionValue):
+            members = [
+                member
+                for member in result.vals
+                if not (
+                    isinstance(member, TypedValue)
+                    and isinstance(member.typ, AnonymousProtocol)
+                )
+            ]
+            if members and len(members) != len(result.vals):
+                result = intersect_multi(members, ctx.visitor)
+        results.append(result)
+    return unite_values(*results)
+
+
 def _re_impl_with_pattern(ctx: CallContext) -> Value:
     pattern = ctx.vars["pattern"]
     error = check_regex_in_value(pattern)
@@ -4329,7 +4351,8 @@ _REGEX_CALLABLES = (
     re.subn,
 )
 DEFAULT_ARGSPECS_WITH_CACHE_CALLABLES = {
-    **{callable: _re_impl_with_pattern for callable in _REGEX_CALLABLES}
+    **{callable: _re_impl_with_pattern for callable in _REGEX_CALLABLES},
+    replace: _dataclass_replace_impl,
 }
 
 
