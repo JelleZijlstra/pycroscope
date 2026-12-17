@@ -452,9 +452,9 @@ class ConditionEvaluator(ast.NodeVisitor):
             exclude_any = True
             for keyword in node.keywords:
                 if keyword.arg == "exclude_any":
-                    if isinstance(
-                        keyword.value, ast.Constant
-                    ) and keyword.value.value in (True, False):
+                    if isinstance(keyword.value, ast.Constant) and isinstance(
+                        keyword.value.value, bool
+                    ):
                         exclude_any = keyword.value.value
                     else:
                         return self.return_invalid(

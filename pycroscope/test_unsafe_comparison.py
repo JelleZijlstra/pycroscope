@@ -74,6 +74,19 @@ class TestUnsafeOverlap(TestNameCheckVisitorBase):
                 assert_type(d, Exact[Decimal])
 
     @assert_passes(run_in_both_module_modes=True)
+    def test_numeric_membership_in_bools(self):
+        from typing_extensions import assert_type
+
+        from pycroscope.extensions import Exact
+
+        def check(x: complex):
+            if x in (True, False):
+                if type(x) is float:
+                    assert_type(x, Exact[float])
+                if type(x) is complex:
+                    assert_type(x, Exact[complex])
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_exact_numeric_equality(self):
         from typing_extensions import Literal, Never, assert_type
 
