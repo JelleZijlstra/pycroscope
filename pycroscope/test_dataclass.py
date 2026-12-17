@@ -22,9 +22,10 @@ class TestDataclass(TestNameCheckVisitorBase):
 
         def consume(event: Event) -> None: ...
 
-        def check(data: bytes) -> None:
+        def check(data: bytes, other: Event, events: list[Event]) -> None:
             event = Event("start", data=data)
             consume(event)
+            print(other is event, event is other, events == [event])
             assert_type(event.kind, Literal["start"])
             assert_type(event.data, bytes)
             assert_type(event.count, int)
