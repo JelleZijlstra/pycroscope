@@ -2165,9 +2165,9 @@ def _merge_property_funcs(
     runtime_symbol: ClassSymbol | None, typeshed_symbol: ClassSymbol | None
 ) -> ClassSymbol | None:
     match (runtime_symbol, typeshed_symbol):
-        case (None | ClassSymbol(initializer=AnyValue()), _):
-            # Runtime getset descriptors expose only placeholder accessors.
-            # A stub property also tells us which accessors are absent.
+        case (None, None):
+            return None
+        case (None, typeshed_symbol):
             return typeshed_symbol
         case (runtime_symbol, None):
             return runtime_symbol
@@ -2186,6 +2186,8 @@ def _merge_runtime_and_typeshed_property_info(
     if runtime_info is None:
         return typeshed_attribute.property_info
     if typeshed_attribute.property_info is not None:
+        if runtime_info.is_getset_descriptor:
+            return typeshed_attribute.property_info
         return PropertyInfo(
             fget=_merge_property_funcs(
                 runtime_info.fget, typeshed_attribute.property_info.fget
