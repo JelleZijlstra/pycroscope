@@ -4527,12 +4527,14 @@ def unannotate(value: Value) -> Value:
     return value
 
 
-def unite_and_simplify(*values: Value, limit: int) -> Value:
-    united = unite_values(*values)
+def unite_and_simplify(
+    *values: Value, limit: int, ctx: CanAssignContext | None = None
+) -> Value:
+    united = unite_values(*values, ctx=ctx)
     if not isinstance(united, MultiValuedValue) or len(united.vals) < limit:
         return united
     simplified = [val.simplify() for val in united.vals]
-    return unite_values(*simplified)
+    return unite_values(*simplified, ctx=ctx)
 
 
 def _is_unreachable(value: Value) -> bool:
@@ -4541,18 +4543,29 @@ def _is_unreachable(value: Value) -> bool:
     return isinstance(value, AnyValue) and value.source is AnySource.unreachable
 
 
-def _can_use_static_complement_law(value: Value) -> bool:
+def _can_use_static_complement_law(
+    value: Value, ctx: CanAssignContext | None = None
+) -> bool:
+    # Bare generic classes can contain implicit Any arguments.
+    if type(value) is TypedValue:
+        return ctx is not None and not ctx.get_type_parameters(value.typ)
+    if type(value) is GenericValue:
+        return not value.weak and all(
+            _can_use_static_complement_law(arg, ctx) for arg in value.args
+        )
     if isinstance(value, KnownValue):
         return True
     if isinstance(value, SequenceValue):
         return value.typ is tuple and all(
-            _can_use_static_complement_law(member) for _, member in value.members
+            _can_use_static_complement_law(member, ctx) for _, member in value.members
         )
     if isinstance(value, TypedDictValue):
         return all(
-            _can_use_static_complement_law(entry.typ) for entry in value.items.values()
+            _can_use_static_complement_law(entry.typ, ctx)
+            for entry in value.items.values()
         ) and (
-            value.extra_keys is None or _can_use_static_complement_law(value.extra_keys)
+            value.extra_keys is None
+            or _can_use_static_complement_law(value.extra_keys, ctx)
         )
     return False
 
@@ -4571,7 +4584,32 @@ def _has_exact_complement(values: Sequence[Value]) -> bool:
     )
 
 
-def unite_values(*values: Value) -> Value:
+def _combine_complements(arms: dict[Value, None], ctx: CanAssignContext) -> bool:
+    """Replace one pair (A & T) | (A & Not[T]) with A, if possible."""
+    for arm in arms:
+        if not isinstance(arm, (NotValue, IntersectionValue)):
+            continue
+        factors = arm.vals if isinstance(arm, IntersectionValue) else (arm,)
+        for factor in factors:
+            if not isinstance(factor, NotValue) or not _can_use_static_complement_law(
+                factor.value, ctx
+            ):
+                continue
+            # The positive intersection may have reduced to T. Recompute it
+            # so that a narrower assignment cannot fill the gap.
+            base = pycroscope.relations.intersect_multi(
+                [v for v in factors if v is not factor], ctx
+            )
+            positive = pycroscope.relations.intersect_values(base, factor.value, ctx)
+            if positive != arm and positive in arms:
+                del arms[arm]
+                del arms[positive]
+                arms[base] = None
+                return True
+    return False
+
+
+def unite_values(*values: Value, ctx: CanAssignContext | None = None) -> Value:
     """Unite multiple values into a single :class:`Value`.
 
     This collapses equal values and returns a :class:`MultiValuedValue`
@@ -4609,6 +4647,11 @@ def unite_values(*values: Value) -> Value:
                     hashable_vals[subval] = None
             except Exception:
                 unhashable_vals.append(subval)
+    if ctx is not None:
+        # Each successful step strictly reduces the number of arms and may
+        # expose another complementary pair.
+        while len(hashable_vals) > 1 and _combine_complements(hashable_vals, ctx):
+            pass
     existing = list(hashable_vals) + unhashable_vals
     reachabilities = [_is_unreachable(val) for val in existing]
     num_unreachable = sum(reachabilities)
