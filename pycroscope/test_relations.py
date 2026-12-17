@@ -354,6 +354,39 @@ class TestRelations(TestNameCheckVisitorBase):
 
 
 class TestIntersections(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_final_protocol_intersection(self):
+        from typing import Literal, Protocol
+
+        from typing_extensions import Never, assert_type
+
+        from pycroscope.extensions import Intersection
+
+        class StartsAtOne(Protocol):
+            @property
+            def start(self) -> Literal[1]: ...
+
+        class Missing(Protocol):
+            extra: str
+
+        class Conflicting(Protocol):
+            @property
+            def start(self) -> str: ...
+
+        def check(
+            item: Intersection[range, StartsAtOne],
+            reverse: Intersection[StartsAtOne, range],
+            missing: Intersection[range, Missing],
+            conflict: Intersection[Conflicting, range],
+        ) -> None:
+            assert_type(item.start, Literal[1])
+            assert_type(reverse.start, Literal[1])
+            match item:
+                case range(start=start):
+                    assert_type(start, Literal[1])
+            assert_type(missing, Never)
+            assert_type(conflict, Never)
+
     @assert_passes()
     def test_equivalence(self):
         from typing_extensions import Any, Literal, Never, assert_type

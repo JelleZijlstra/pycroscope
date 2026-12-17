@@ -2198,6 +2198,8 @@ class TypedValue(Value):
             right_errors = other_tobj.can_assign(other, self, ctx)
             if not isinstance(right_errors, CanAssignError):
                 return None
+            if _final_protocol_overlap(self, other, ctx):
+                return None
             if mode in (OverlapMode.EQ, OverlapMode.MATCH):
                 if self_tobj.overrides_eq(self, ctx) or other_tobj.overrides_eq(
                     other, ctx
@@ -5092,6 +5094,19 @@ def _deliteral(value: Value) -> Value:
     return value
 
 
+def _final_protocol_overlap(
+    left: TypedValue, right: TypedValue, ctx: CanAssignContext
+) -> bool:
+    lhs = left.get_type_object(ctx)
+    rhs = right.get_type_object(ctx)
+    if (lhs.is_final() and rhs.is_protocol()) or (rhs.is_final() and lhs.is_protocol()):
+        return (
+            pycroscope.relations.intersect_values(left, right, ctx)
+            is not NO_RETURN_VALUE
+        )
+    return False
+
+
 def is_overlapping(left: Value, right: Value, ctx: CanAssignContext) -> bool:
     # Fairly permissive checks for now; possibly this can be tightened up later.
     left = _deliteral(left)
@@ -5114,6 +5129,12 @@ def is_overlapping(left: Value, right: Value, ctx: CanAssignContext) -> bool:
     if isinstance(right, PredicateValue):
         inters = right.predicate.intersect_with(gradualize(left), ctx)
         return inters is not NO_RETURN_VALUE
+    if (
+        isinstance(left, TypedValue)
+        and isinstance(right, TypedValue)
+        and _final_protocol_overlap(left, right, ctx)
+    ):
+        return True
     return left.is_assignable(right, ctx) or right.is_assignable(left, ctx)
 
 
