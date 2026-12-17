@@ -1,4 +1,6 @@
 # static analysis: ignore
+import sys
+
 from .error_code import ErrorCode
 from .test_name_check_visitor import TestNameCheckVisitorBase
 from .test_node_visitor import assert_passes, skip_before
@@ -16,6 +18,38 @@ class TestImport(TestNameCheckVisitorBase):
             def root(x: float) -> None:
                 assert_type(math.sqrt(x), float)
                 math.missing  # E: undefined_attribute
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 15))
+    def test_missing_lazy_submodule(self):
+        self.assert_passes("""
+            lazy import pycroscope.missing_module  # E: import_failed
+            lazy import pycroscope.missing_module as missing  # E: import_failed
+            """)
+
+    @skip_before((3, 15))
+    def test_lazy_windows_events(self):
+        if sys.platform == "win32":
+            self.assert_passes("lazy import asyncio.windows_events")
+        else:
+            self.assert_passes("""
+                lazy import asyncio.windows_events  # E: import_failed
+                lazy import asyncio.windows_events as events  # E: import_failed
+                """)
+
+    @skip_before((3, 15))
+    def test_lazy_dotted_import(self):
+        self.assert_passes(
+            """
+            from typing import assert_type
+            lazy import urllib.parse
+            lazy import urllib.parse as parser
+
+            def quote(text: str) -> None:
+                assert_type(urllib.parse.quote(text), str)
+                assert_type(parser.quote(text), str)
             """,
             run_in_both_module_modes=True,
         )
