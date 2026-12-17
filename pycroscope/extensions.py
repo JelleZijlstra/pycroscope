@@ -247,6 +247,16 @@ class AsynqCallable(metaclass=_AsynqCallableMeta):
         raise TypeError(f"{self} is not callable")
 
 
+class Exact:
+    """Instances whose runtime class is exactly the given class."""
+
+    def __class_getitem__(cls, arg: object) -> Any:
+        return types.GenericAlias(cls, arg)
+
+    def __new__(cls) -> NoReturn:
+        raise TypeError("Exact cannot be instantiated")
+
+
 @dataclass(frozen=True)
 class Intersection:
     """An intersection of two (or more) types.

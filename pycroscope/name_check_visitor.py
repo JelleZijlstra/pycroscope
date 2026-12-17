@@ -219,6 +219,7 @@ from .stacked_scopes import (
     ScopeType,
     StackedScopes,
     SubScope,
+    TypeOfConstraint,
     Varname,
     VarnameOrigin,
     VarnameWithOrigin,
@@ -7409,6 +7410,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 self_param=(
                     get_self_param(enclosing_class.typ)
                     if enclosing_class is not None
+                    and FunctionDecorator.staticmethod not in decorator_kinds
                     else None
                 ),
             )
@@ -10252,7 +10254,10 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         for i, elt in enumerate(elts):
             elt_node = elt_nodes[i] if elt_nodes else node
             values.extend(self._sequence_members(elt, typ, elt_node))
-        return SequenceValue.make_or_known(typ, values)
+        result = SequenceValue.make_or_known(typ, values)
+        if typ is tuple and isinstance(result, SequenceValue):
+            return result.with_exact(True)
+        return result
 
     def _sequence_members(
         self, elt: Value, typ: type, node: ast.AST
@@ -10517,7 +10522,27 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 environment, op, rhs
             )
         lhs = replace_fallback(lhs)
-        if isinstance(lhs_constraint, PredicateProvider) and isinstance(
+        type_constraint = None
+        if isinstance(op, (ast.Is, ast.IsNot)):
+            for source, target in ((lhs_constraint, rhs), (rhs_constraint, lhs)):
+                if not isinstance(source, TypeOfConstraint):
+                    continue
+                if isinstance(target, KnownValue) and isinstance(target.val, type):
+                    key = target.val
+                elif isinstance(target, SyntheticClassObjectValue):
+                    key = target.class_type.typ
+                else:
+                    continue
+                type_constraint = Constraint(
+                    source.varname,
+                    ConstraintType.is_exact,
+                    isinstance(op, ast.Is),
+                    TypedValue(key, exact=True),
+                )
+                break
+        if type_constraint is not None:
+            constraint = type_constraint
+        elif isinstance(lhs_constraint, PredicateProvider) and isinstance(
             rhs, KnownValue
         ):
             constraint = self._constraint_from_predicate_provider(

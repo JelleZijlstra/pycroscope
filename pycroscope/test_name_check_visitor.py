@@ -1750,7 +1750,10 @@ class TestNameCheckVisitor(TestNameCheckVisitorBase):
             assert_is_value(x, make_simple_sequence(list, [UNANNOTATED, UNANNOTATED]))
             y = a, 2
             assert_is_value(
-                y, make_simple_sequence(tuple, [UNANNOTATED, KnownValue(2)])
+                y,
+                SequenceValue(
+                    tuple, [(False, UNANNOTATED), (False, KnownValue(2))], exact=True
+                ),
             )
 
             s = {a, b}
@@ -4216,6 +4219,7 @@ class TestUnpacking(TestNameCheckVisitorBase):
                         (False, KnownValue(1)),
                         (True, AnyValue(AnySource.generic_argument)),
                     ],
+                    exact=True,
                 ),
             )
 
