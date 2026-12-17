@@ -5,6 +5,75 @@ from .test_node_visitor import assert_passes, skip_if_not_installed
 
 class TestUnsafeOverlap(TestNameCheckVisitorBase):
     @assert_passes(run_in_both_module_modes=True)
+    def test_builtin_equality_types(self):
+        from typing_extensions import Never, assert_type
+
+        from pycroscope.extensions import Exact
+
+        def check(
+            x: Exact[bytearray], view: memoryview, s: set[int], fs: frozenset[int]
+        ):
+            if x == b"a":
+                assert_type(x, Exact[bytearray])
+            if b"a" == x:
+                assert_type(x, Exact[bytearray])
+            if x in (b"a", b"b"):
+                assert_type(x, Exact[bytearray])
+            if x == "a":  # E: unsafe_comparison
+                assert_type(x, Never)
+            print(view == x, s == fs, fs == s)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_configured_equality_types(self):
+        from typing_extensions import Never, assert_type
+
+        from pycroscope.extensions import Exact
+        from pycroscope.test_config import Token
+
+        class SpecialToken(Token):
+            pass
+
+        def check(x: Exact[Token], s: str, child: SpecialToken):
+            print(child == s, s == child)
+            if x == "token":
+                assert_type(x, Exact[Token])
+            if "token" == x:
+                assert_type(x, Exact[Token])
+            if x in ("token", "other"):
+                assert_type(x, Exact[Token])
+            if x == 1:  # E: unsafe_comparison
+                assert_type(x, Never)
+            if x is s:  # E: unsafe_comparison
+                assert_type(x, Never)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_ordering_equality_fallback(self):
+        from decimal import Decimal
+
+        from typing_extensions import Never, assert_type
+
+        from pycroscope.extensions import Exact
+
+        class Ordered:
+            def __lt__(self, other: str) -> bool:
+                return False
+
+        class Broad:
+            def __lt__(self, other: object) -> bool:
+                return False
+
+        def check(x: Ordered, d: Exact[Decimal], broad: Broad):
+            print(broad == "a")  # E: unsafe_comparison
+            if x == "a":
+                assert_type(x, Ordered)
+            if "a" == x:
+                assert_type(x, Ordered)
+            if x == 1:  # E: unsafe_comparison
+                assert_type(x, Never)
+            if d == 1:
+                assert_type(d, Exact[Decimal])
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_exact_numeric_equality(self):
         from typing_extensions import Literal, Never, assert_type
 

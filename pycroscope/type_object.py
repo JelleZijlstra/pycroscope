@@ -21,7 +21,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass, replace
 from types import FunctionType
-from typing import get_origin
+from typing import ClassVar, get_origin
 from unittest import mock
 
 from typing_extensions import assert_never
@@ -35,7 +35,7 @@ from .annotations import (
     type_from_value,
 )
 from .input_sig import FullSignature, InputSigValue
-from .options import PyObjectSequenceOption
+from .options import Options, PyObjectSequenceOption
 from .relations import (
     Relation,
     RelationContext,
@@ -164,6 +164,31 @@ EXCLUDED_PROTOCOL_MEMBERS: set[str] = {
     "__static_attributes__",
     "__firstlineno__",
 }
+
+_EqualityTypeProvider = Callable[[type], Iterable[type] | None]
+_BUILTIN_EQUALITY_TYPES: dict[type, tuple[type, ...]] = {
+    int: (int,),
+    float: (int, float),
+    complex: (int, float, complex),
+    bytes: (bytes,),
+    bytearray: (bytes, bytearray),
+    memoryview: (bytes, bytearray, memoryview),
+    set: (set, frozenset),
+    frozenset: (set, frozenset),
+}
+
+
+class KnownEqualityTypes(PyObjectSequenceOption[_EqualityTypeProvider]):
+    """Functions returning the classes that a given class can compare equal to,
+    or None for an unknown class. Pycroscope checks both operand orders and
+    combines all configured providers with the built-in rules.
+    """
+
+    name = "known_equality_types"
+    default_value: ClassVar[Sequence[_EqualityTypeProvider]] = (
+        _BUILTIN_EQUALITY_TYPES.get,
+    )
+
 
 _BaseProvider = Callable[[type], set[type]]
 
@@ -2084,6 +2109,58 @@ class TypeObject:
             case SubclassValue():
                 # Maybe ignore this for now?
                 return (None, True)
+
+    def can_equal(
+        self, self_val: TypedValue, other: TypedValue, ctx: CanAssignContext
+    ) -> bool:
+        """Can this operand's equality method accept the other class?"""
+        options: Options = safe_getattr(ctx, "options", self._checker.options)
+        providers = options.get_value_for(KnownEqualityTypes)
+        other_type = other.get_type_object(ctx)
+        known = False
+        for entry in self.get_mro():
+            if entry.is_virtual or entry.tobj is None:
+                continue
+            typ = entry.tobj.typ
+            if not isinstance(typ, type):
+                continue
+            for provider in providers:
+                partners = provider(typ)
+                if partners is not None:
+                    known = True
+                    if any(other_type.is_in_mro(t) for t in partners):
+                        return True
+        if self.overrides_eq(self_val, ctx):
+            return True
+        if known:
+            return False
+
+        # An ordinary __eq__(object) doesn't say which arguments can return
+        # True. A narrower ordering signature is evidence for equality too.
+        member = self.get_attribute(
+            "__lt__", AttributePolicy(receiver=self_val, on_class=True)
+        )
+        if member is None:
+            return False
+        sig = ctx.signature_from_value(member.value)
+        if isinstance(sig, BoundMethodSignature):
+            sig = sig.signature
+        if not isinstance(sig, (Signature, OverloadedSignature)):
+            return False
+        signatures = sig.signatures if isinstance(sig, OverloadedSignature) else (sig,)
+        for signature in signatures:
+            params = list(signature.parameters.values())
+            if len(params) != 2 or params[1].kind not in (
+                ParameterKind.POSITIONAL_ONLY,
+                ParameterKind.POSITIONAL_OR_KEYWORD,
+            ):
+                continue
+            operand = params[1].annotation
+            if not operand.is_assignable(
+                TypedValue(object), ctx
+            ) and operand.is_assignable(other, ctx):
+                return True
+        return False
 
     def overrides_eq(self, self_val: Value, ctx: CanAssignContext) -> bool:
         if self.typ is type(None):
