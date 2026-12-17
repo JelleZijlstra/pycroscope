@@ -4344,6 +4344,16 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     node, dataclass_check_type, decorator_values
                 )
                 self._check_dataclass_post_init_signature(node, dataclass_check_type)
+                if (
+                    dataclass_semantics.init
+                    and class_scope_values is not None
+                    and "__init__" not in class_scope_values
+                    and self._get_dataclass_decorator_options(decorator_values)
+                    is not None
+                ):
+                    dataclass_check_type.set_dataclass_info(
+                        dataclass_replace(dataclass_semantics, has_generated_init=True)
+                    )
         value_to_store: Value | None = value
         if (
             self._is_checking()
@@ -13868,9 +13878,11 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     ) -> Value:
         value = root_composite.value
         index = index_composite.value
-        if isinstance(
-            index, (InputSigValue, TypeVarTupleBindingValue)
-        ) or not TypedValue(slice).is_assignable(index, self):
+        if (
+            isinstance(index, (InputSigValue, TypeVarTupleBindingValue))
+            or isinstance(value, IntersectionValue)
+            or not TypedValue(slice).is_assignable(index, self)
+        ):
             value = self._maybe_replace_tuple_subtype_with_tuple_sequence(value)
         root_composite = Composite(value, root_composite.varname, root_composite.node)
 
@@ -15674,8 +15686,12 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         return return_value
 
     def _refine_constructor_result(
-        self, callee: Value, result: TypedValue, arguments: Iterable[Argument]
-    ) -> TypedValue:
+        self,
+        callee: Value,
+        result: TypedValue,
+        arguments: Sequence[Argument],
+        signature: MaybeSignature,
+    ) -> Value:
         callee = unannotate(callee)
         if (
             isinstance(callee, PartialValue)
@@ -15698,9 +15714,10 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             return result
         if origin != result.typ:
             return result
-        return result.with_exact(
+        result = result.with_exact(
             self.checker.constructor_returns_exact(result, arguments)
         )
+        return self.checker.refine_immutable_fields(result, signature, arguments)
 
     def _check_call_target_deprecation(
         self, callee_node: ast.AST, callee_value: Value
@@ -16176,7 +16193,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
 
         if isinstance(return_value, TypedValue):
             return_value = self._refine_constructor_result(
-                callee_wrapped, return_value, arguments
+                callee_wrapped, return_value, arguments, extended_argspec
             )
 
         if return_value is NO_RETURN_VALUE and node is not None:
