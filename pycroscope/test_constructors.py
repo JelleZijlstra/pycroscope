@@ -66,6 +66,52 @@ class TestConstructors(TestNameCheckVisitorBase):
             assert_type(C(), Exact[C])
             C(1)  # E: incompatible_call
 
+    @assert_passes(run_in_both_module_modes=True)
+    def test_protocol_constructor_fallback(self):
+        from typing import Protocol
+
+        from typing_extensions import assert_type
+
+        class Named(Protocol):
+            name: str
+
+        def check(cls: type[Named]) -> None:
+            assert_type(cls(), Named)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_declared_protocol_constructor(self):
+        from typing import Protocol
+
+        from typing_extensions import Self, assert_type
+
+        class Named(Protocol):
+            name: str
+
+            def __new__(cls, name: str) -> Self: ...
+
+        def check(cls: type[Named]) -> None:
+            assert_type(cls("ok"), Named)
+            cls(42)  # E: incompatible_argument
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_protocol_intersection_constructor(self):
+        from typing import Protocol
+
+        from typing_extensions import Self, assert_type
+
+        from pycroscope.extensions import Intersection
+
+        class Named(Protocol):
+            name: str
+
+        class C:
+            def __new__(cls, x: int) -> Self:
+                return super().__new__(cls)
+
+        def check(obj: Intersection[C, Named]) -> None:
+            assert_type(type(obj)(1), C)
+            type(obj)(name=1)  # E: incompatible_call
+
     def test_hasattr_constructor_does_not_add_object_overload(self):
         errors = self._run_str(
             """
