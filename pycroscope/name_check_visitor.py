@@ -16102,6 +16102,13 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             extended_argspec = None
             return_value = AnyValue(AnySource.from_another)
 
+        elif extended_argspec is None and isinstance(
+            class_object := replace_fallback(callee_wrapped), SubclassValue
+        ):
+            # A class object with no known constructor signature can still be
+            # called. Its result is an instance of the declared type.
+            return_value = class_object.typ
+
         elif extended_argspec is None:
             if node is not None:
                 self._show_error_if_checking(

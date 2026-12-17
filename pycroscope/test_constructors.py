@@ -67,6 +67,33 @@ class TestConstructors(TestNameCheckVisitorBase):
             C(1)  # E: incompatible_call
 
     @assert_passes(run_in_both_module_modes=True)
+    def test_protocol_constructor_fallback(self):
+        from typing import Protocol
+
+        from typing_extensions import assert_type
+
+        class Named(Protocol):
+            name: str
+
+        def check(cls: type[Named]) -> None:
+            assert_type(cls(), Named)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_declared_protocol_constructor(self):
+        from typing import Protocol
+
+        from typing_extensions import Self, assert_type
+
+        class Named(Protocol):
+            name: str
+
+            def __new__(cls, name: str) -> Self: ...
+
+        def check(cls: type[Named]) -> None:
+            assert_type(cls("ok"), Named)
+            cls(42)  # E: incompatible_argument
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_protocol_intersection_constructor(self):
         from typing import Protocol
 

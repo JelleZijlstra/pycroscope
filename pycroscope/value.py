@@ -3236,19 +3236,6 @@ class IntersectionValue(Value):
     def get_child_values(self) -> Iterable[Value]:
         yield from self.vals
 
-    def get_call_members(self, ctx: CanAssignContext) -> tuple[Value, ...]:
-        # Protocol conformance does not require a matching constructor.
-        # In type[C] & type[P], only C supplies a constructor if P is a protocol.
-        members = []
-        has_concrete_class = False
-        for member in self.vals:
-            if isinstance(member, SubclassValue) and isinstance(member.typ, TypedValue):
-                if member.typ.get_type_object(ctx).is_protocol():
-                    continue
-                has_concrete_class = True
-            members.append(member)
-        return tuple(members) if has_concrete_class else self.vals
-
     def get_type_value(self, ctx: CanAssignContext) -> Value:
         return pycroscope.relations.intersect_multi(
             [val.get_type_value(ctx) for val in self.vals], ctx
