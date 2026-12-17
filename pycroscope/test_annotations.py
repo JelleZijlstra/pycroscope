@@ -265,6 +265,8 @@ class TestAnnotations(TestNameCheckVisitorBase):
 
     @assert_passes()
     def test_none_annotations(self):
+        from pycroscope.extensions import Exact
+
         def mara() -> None:
             pass
 
@@ -275,7 +277,7 @@ class TestAnnotations(TestNameCheckVisitorBase):
         def check() -> None:
             # Make sure we don't infer None if __init__ is annotated
             # as returning None.
-            assert_type(Capybara(), Capybara)
+            assert_type(Capybara(), Exact[Capybara])
             assert_type(mara(), None)
 
     @assert_passes()
@@ -1026,6 +1028,8 @@ class TestCallable(TestNameCheckVisitorBase):
 
         from typing_extensions import Literal
 
+        from pycroscope.extensions import Exact
+
         T = TypeVar("T")
 
         def capybara(
@@ -1039,7 +1043,7 @@ class TestCallable(TestNameCheckVisitorBase):
             assert_type(x(arg=3), int)
             assert_type(y(1), str)
             assert_type(id_func(1), Literal[1])
-            assert_type(takes_seq([int("1")]), int)
+            assert_type(takes_seq([int("1")]), Exact[int])
             assert_type(two_args(1, "x"), bytes)
 
     @assert_passes()
@@ -1047,6 +1051,8 @@ class TestCallable(TestNameCheckVisitorBase):
         from typing import Callable, Sequence, TypeVar
 
         from typing_extensions import Literal
+
+        from pycroscope.extensions import Exact
 
         T = TypeVar("T")
 
@@ -1061,7 +1067,7 @@ class TestCallable(TestNameCheckVisitorBase):
             assert_type(x(arg=3), int)
             assert_type(y(1), str)
             assert_type(id_func(1), Literal[1])
-            assert_type(takes_seq([int("1")]), int)
+            assert_type(takes_seq([int("1")]), Exact[int])
             assert_type(two_args(1, "x"), bytes)
 
     @assert_passes()
@@ -1095,6 +1101,8 @@ class TestCallable(TestNameCheckVisitorBase):
 
         from typing_extensions import Literal
 
+        from pycroscope.extensions import Exact
+
         T = TypeVar("T")
 
         def capybara(
@@ -1108,7 +1116,7 @@ class TestCallable(TestNameCheckVisitorBase):
             assert_type(x(arg=3), int)
             assert_type(y(1), str)
             assert_type(id_func(1), Literal[1])
-            assert_type(takes_seq([int("1")]), int)
+            assert_type(takes_seq([int("1")]), Exact[int])
             assert_type(two_args(1, "x"), bytes)
 
     @assert_passes()
@@ -1791,7 +1799,7 @@ class TestTypeGuard(TestNameCheckVisitorBase):
 
         from typing_extensions import assert_type
 
-        from pycroscope.extensions import TypeGuard
+        from pycroscope.extensions import Exact, TypeGuard
 
         class Cls:
             def is_int(self, x: Union[int, str]) -> TypeGuard[int]:
@@ -1801,10 +1809,10 @@ class TestTypeGuard(TestNameCheckVisitorBase):
             cls = Cls()
             if cls.is_int(x):
                 assert_type(x, int)
-                assert_type(cls, Cls)
+                assert_type(cls, Exact[Cls])
             else:
                 assert_type(x, int | str)
-                assert_type(cls, Cls)
+                assert_type(cls, Exact[Cls])
 
     @assert_passes()
     def test_staticmethod(self) -> None:
@@ -2773,17 +2781,21 @@ class TestTypeAlias(TestNameCheckVisitorBase):
     def test_generic_alias_constructor_call_preserves_type_args(self):
         from typing_extensions import assert_type
 
+        from pycroscope.extensions import Exact
+
         ListAlias = list
         x = ListAlias[int]()
-        assert_type(x, list[int])
+        assert_type(x, Exact[list[int]])
 
     @assert_passes()
     def test_generic_alias_object_constructor_call_preserves_type_args(self):
         from typing_extensions import assert_type
 
+        from pycroscope.extensions import Exact
+
         GenericCtor = list[int]
         x = GenericCtor()
-        assert_type(x, list[int])
+        assert_type(x, Exact[list[int]])
 
     @assert_passes()
     def test_explicit_type_alias_generics_and_paramspec(self):

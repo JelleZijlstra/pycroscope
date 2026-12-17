@@ -306,6 +306,18 @@ def _signature_uses_custom_constructor(
     )
 
 
+def _forwards_constructor_result(sig: Signature) -> bool:
+    if not sig.has_return_value():
+        return True
+    receiver = next(iter(sig.parameters.values()), None)
+    return (
+        receiver is not None
+        and isinstance(receiver.annotation, SubclassValue)
+        and isinstance(sig.return_value, TypeVarValue)
+        and receiver.annotation.typ == sig.return_value
+    )
+
+
 def _signature_uses_metaclass_call(signature: MaybeSignature | None) -> bool:
     return any(
         getattr(sig.callable, "__name__", None) == "__call__"
@@ -1248,6 +1260,91 @@ class Checker:
         if type_params:
             return GenericValue(typ, _apply_type_parameter_defaults(type_params))
         return TypedValue(typ)
+
+    def constructor_returns_exact(
+        self, result: TypedValue, arguments: Iterable[Argument]
+    ) -> bool:
+        """Respect __call__ and __new__ return annotations even when __init__ checked the call."""
+        tobj = self.make_type_object(result.typ)
+        meta_call = tobj.get_metaclass_call()
+        if meta_call is None:
+            return self._allocator_returns_exact(tobj, result, arguments)
+        if isinstance(meta_call, AnyValue):
+            return False
+
+        def metaclass_returns_exact(sig: Signature) -> bool:
+            # Check before binding cls: type[T], which would make a return
+            # annotation of T indistinguishable from an explicit C.
+            if _forwards_constructor_result(sig):
+                return self._allocator_returns_exact(tobj, result, arguments)
+            ret = sig.return_value
+            return isinstance(ret, TypedValue) and ret.exact and ret.typ == result.typ
+
+        return self._resolve_constructor_exactness(
+            self.signature_from_value(meta_call),
+            result,
+            arguments,
+            metaclass_returns_exact,
+        )
+
+    def _allocator_returns_exact(
+        self, tobj: TypeObject, result: TypedValue, arguments: Iterable[Argument]
+    ) -> bool:
+        if result.exact:
+            return True
+        allocator = tobj.get_allocator()
+        if allocator is None:
+            return False
+        owner = allocator.owner.typ
+        if owner is object:
+            return True
+        value = allocator.symbol.initializer
+        if value is None:
+            return False
+        if isinstance(value, KnownValue) and isinstance(value.val, staticmethod):
+            value = KnownValue(value.val.__func__)
+        sig = None
+        if isinstance(owner, type) and isinstance(value, KnownValue):
+            sig = self._get_runtime_overloaded_method_signature(owner, "__new__")
+        if sig is None:
+            sig = self.signature_from_value(value)
+
+        def is_exact_return(variant: Signature) -> bool:
+            ret = variant.return_value
+            if isinstance(ret, TypeVarValue):
+                return ret.typevar_param.is_self
+            return isinstance(ret, TypedValue) and ret.exact and ret.typ == result.typ
+
+        return self._resolve_constructor_exactness(
+            sig, result, arguments, is_exact_return
+        )
+
+    def _resolve_constructor_exactness(
+        self,
+        sig: MaybeSignature,
+        result: TypedValue,
+        arguments: Iterable[Argument],
+        is_exact_return: Callable[[Signature], bool],
+    ) -> bool:
+        variants = list(_iter_signature_variants(sig))
+        flags = [is_exact_return(variant) for variant in variants]
+        exactness = set(flags)
+        if len(exactness) <= 1:
+            return True in exactness
+
+        # Only repeat overload resolution if the alternatives disagree.
+        # Keep the generic arguments inferred by the constructor call.
+        overloads = OverloadedSignature(
+            [
+                variant.replace_return_value(result.with_exact(exact))
+                for variant, exact in zip(variants, flags)
+            ]
+        )
+        selected = overloads.check_call(
+            [(Composite(result.class_object()), None), *arguments],
+            CheckCallContext(visitor=None, can_assign_ctx=self),
+        )
+        return isinstance(selected, TypedValue) and selected.exact
 
     def _get_runtime_constructor_method_signature(
         self,

@@ -450,6 +450,7 @@ class TestAttributes(TestNameCheckVisitorBase):
 
     @assert_passes()
     def test_attribute_type_inference(self):
+        from pycroscope.extensions import Exact
         from pycroscope.tests import PropertyObject
 
         class Capybara(object):
@@ -457,7 +458,7 @@ class TestAttributes(TestNameCheckVisitorBase):
                 self.answer = PropertyObject(aid)
 
             def tree(self):
-                assert_type(self.answer, PropertyObject)
+                assert_type(self.answer, Exact[PropertyObject])
                 return []
 
     @assert_passes()

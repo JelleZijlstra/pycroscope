@@ -525,6 +525,8 @@ class TestClassInstantiation(TestNameCheckVisitorBase):
 
     @assert_passes()
     def test_union_without_impl(self):
+        from pycroscope.extensions import Exact
+
         class A:
             pass
 
@@ -536,7 +538,7 @@ class TestClassInstantiation(TestNameCheckVisitorBase):
                 cls = A
             else:
                 cls = B
-            assert_type(cls(), A | B)
+            assert_type(cls(), Exact[A] | Exact[B])
 
     @assert_passes()
     def test_constructor_impl(self):
@@ -573,13 +575,15 @@ class TestClassInstantiation(TestNameCheckVisitorBase):
     def test_dunder_signature(self):
         import inspect
 
+        from pycroscope.extensions import Exact
+
         class Cls:
             __signature__ = inspect.Signature(
                 [inspect.Parameter("x", inspect.Parameter.KEYWORD_ONLY)]
             )
 
         def capybara():
-            assert_type(Cls(x=3), Cls)
+            assert_type(Cls(x=3), Exact[Cls])
             Cls()  # E: incompatible_call
             Cls(1)  # E: incompatible_call
 
@@ -621,6 +625,8 @@ class TestNamedTuple(TestNameCheckVisitorBase):
         import sys
         from typing import Generic, Literal, NamedTuple, TypeVar
 
+        from pycroscope.extensions import Exact
+
         T = TypeVar("T")
 
         def capybara():
@@ -630,7 +636,7 @@ class TestNamedTuple(TestNameCheckVisitorBase):
                     item: T
 
                 box = Box(1)
-                assert_type(box, Box[Literal[1]])
+                assert_type(box, Exact[Box[Literal[1]]])
                 assert_type(box.item, Literal[1])
 
 

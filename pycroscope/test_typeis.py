@@ -510,13 +510,13 @@ class TestTypeIs(TestNameCheckVisitorBase):
         def guard(a: object) -> TypeIs[B]:
             return False
 
-        def capybara() -> None:
-            a = A()
+        def capybara(first: A, second: B) -> None:
+            a = first
             if guard(a):
                 assert_type(a, Intersection[A, B])
-                a = B()
+                a = second
                 assert_type(a, B)
-                a = A()
+                a = first
                 assert_type(a, A)
             assert_type(a, A)
 

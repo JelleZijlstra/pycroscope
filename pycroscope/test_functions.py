@@ -20,6 +20,8 @@ _ASYNC_GENERATOR_CONTEXT_MANAGER_NONE = GenericValue(
 class TestNestedFunction(TestNameCheckVisitorBase):
     @assert_passes()
     def test_inference(self):
+        from pycroscope.extensions import Exact
+
         def capybara():
             def nested():
                 pass
@@ -29,7 +31,7 @@ class TestNestedFunction(TestNameCheckVisitorBase):
 
             assert_type(nested(), None)
             nested(1)  # E: incompatible_call
-            assert_type(NestedClass(), NestedClass)
+            assert_type(NestedClass(), Exact[NestedClass])
 
     @assert_passes()
     def test_usage_in_nested_scope():

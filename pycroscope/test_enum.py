@@ -16,15 +16,20 @@ class TestEnum(TestNameCheckVisitorBase):
             IE = IntEnum("X", ["a", "b", "c"])
             assert_type(IE, type[Enum])
 
-    @assert_passes()
+    @assert_passes(run_in_both_module_modes=True)
     def test_call(self):
         from enum import Enum
+
+        from typing_extensions import assert_type
+
+        from pycroscope.extensions import Exact
 
         class X(Enum):
             a = 1
             b = 2
 
-        def capybara():
+        def capybara(member: X):
+            assert_type(member, Exact[X])
             assert_type(X(1), X)
             # This should be an error, but the typeshed
             # stubs are too lenient.

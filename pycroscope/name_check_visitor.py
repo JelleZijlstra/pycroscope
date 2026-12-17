@@ -186,6 +186,7 @@ from .signature import (
     ANY_SIGNATURE,
     ARGS,
     KWARGS,
+    Argument,
     BoundMethodSignature,
     CheckCallContext,
     ConcreteSignature,
@@ -363,6 +364,7 @@ from .value import (
     stringify_object,
     tuple_members_from_value,
     type_param_to_value,
+    unannotate,
     unannotate_value,
     unite_and_simplify,
     unite_values,
@@ -15677,6 +15679,35 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             return annotate_value(return_value, [AssertErrorExtension()])
         return return_value
 
+    def _refine_constructor_result(
+        self, callee: Value, result: TypedValue, arguments: Iterable[Argument]
+    ) -> TypedValue:
+        callee = unannotate(callee)
+        if (
+            isinstance(callee, PartialValue)
+            and callee.operation is PartialValueOperation.SUBSCRIPT
+        ):
+            callee = callee.root
+        if isinstance(callee, KnownValue):
+            origin = get_origin(callee.val) or callee.val
+            if not isinstance(origin, type):
+                return result
+        elif isinstance(callee, SyntheticClassObjectValue):
+            origin = callee.class_type.typ
+        elif (
+            isinstance(callee, SubclassValue)
+            and isinstance(callee.typ, TypedValue)
+            and callee.typ.exact
+        ):
+            origin = callee.typ.typ
+        else:
+            return result
+        if origin != result.typ:
+            return result
+        return result.with_exact(
+            self.checker.constructor_returns_exact(result, arguments)
+        )
+
     def _check_call_target_deprecation(
         self, callee_node: ast.AST, callee_value: Value
     ) -> None:
@@ -16057,6 +16088,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 )
             return AnyValue(AnySource.error)
 
+        arguments: list[Argument] = []
         extended_argspec = self.signature_from_value(callee_wrapped, node)
         if extended_argspec is ANY_SIGNATURE:
             # don't bother calling it
@@ -16140,6 +16172,11 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         return_value = self._maybe_convert_local_namedtuple_class(
             callee_wrapped, return_value, node
         )
+
+        if isinstance(return_value, TypedValue):
+            return_value = self._refine_constructor_result(
+                callee_wrapped, return_value, arguments
+            )
 
         if return_value is NO_RETURN_VALUE and node is not None:
             self._set_name_in_scope(LEAVES_SCOPE, node, AnyValue(AnySource.marker))

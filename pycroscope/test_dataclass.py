@@ -706,21 +706,23 @@ class TestDataclass(TestNameCheckVisitorBase):
         import does_not_exist  # noqa: F401
         from typing_extensions import assert_type
 
+        from pycroscope.extensions import Exact
+
         T = TypeVar("T")
 
         class Box(Generic[T]):
             def __init__(self, value: T) -> None:
                 self.value = value
 
-        assert_type(Box(1), Box[int])
-        assert_type(Box(1.0), Box[float | int])
-        assert_type(Box(1j), Box[complex | float | int])
-        assert_type(Box(""), Box[str])
-        assert_type(Box[float](1), Box[float | int])
-        assert_type(Box[complex](1), Box[complex | float | int])
+        assert_type(Box(1), Exact[Box[int]])
+        assert_type(Box(1.0), Exact[Box[float | int]])
+        assert_type(Box(1j), Exact[Box[complex | float | int]])
+        assert_type(Box(""), Exact[Box[str]])
+        assert_type(Box[float](1), Exact[Box[float | int]])
+        assert_type(Box[complex](1), Exact[Box[complex | float | int]])
 
         @dataclass
         class Data(Generic[T]):
             value: T
 
-        assert_type(Data(1), Data[int])
+        assert_type(Data(1), Exact[Data[int]])

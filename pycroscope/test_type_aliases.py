@@ -585,12 +585,14 @@ class TestTypeAliasType(TestNameCheckVisitorBase):
 
         from typing_extensions import TypeAliasType, assert_type
 
+        from pycroscope.extensions import Exact
+
         T = TypeVar("T")
         MyType = TypeAliasType("MyType", Union[List[T], Set[T]], type_params=(T,))
 
         def f(x: MyType[int]):
             assert_type(x, MyType[int])
-            assert_type(list(x), List[int])
+            assert_type(list(x), Exact[List[int]])
 
         def capybara(i: int, s: str):
             f([i])
@@ -802,12 +804,13 @@ class TestTypeAliasType(TestNameCheckVisitorBase):
     @skip_before((3, 12))
     def test_312_generic(self):
         self.assert_passes("""
+            from pycroscope.extensions import Exact
             from typing_extensions import assert_type
             type MyType[T] = list[T] | set[T]
 
             def f(x: MyType[int]):
                 assert_type(x, MyType[int])
-                assert_type(list(x), list[int])
+                assert_type(list(x), Exact[list[int]])
 
             def capybara(i: int, s: str):
                 f([i])

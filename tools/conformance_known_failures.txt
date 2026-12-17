@@ -26,3 +26,19 @@ annotations_typeexpr
 typeforms_typeform
 literals_parameterizations
 qualifiers_annotated
+
+# Constructor calls infer Exact[C] where assert_type expects C.
+constructors_call_init
+constructors_call_metaclass
+constructors_call_new
+dataclasses_usage
+generics_defaults
+generics_defaults_referential
+generics_defaults_specialization
+generics_paramspec_semantics
+generics_type_erasure
+namedtuples_define_class
+typeddicts_extra_items
+
+# A fresh object() cannot satisfy TypeIs[int] or TypeIs[B].
+narrowing_typeis

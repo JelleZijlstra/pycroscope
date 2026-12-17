@@ -215,21 +215,31 @@ class TestSequenceImpl(TestNameCheckVisitorBase):
 
             # Comprehensions
             one_two = MultiValuedValue([KnownValue(1), KnownValue(2)])
-            assert_is_value(tuple(i for i in ints), GenericValue(tuple, [one_two]))
-            assert_is_value(tuple({i: i for i in ints}), GenericValue(tuple, [one_two]))
+            assert_is_value(
+                tuple(i for i in ints), GenericValue(tuple, [one_two], exact=True)
+            )
+            assert_is_value(
+                tuple({i: i for i in ints}), GenericValue(tuple, [one_two], exact=True)
+            )
 
             # SequenceValue
             assert_is_value(
-                tuple([int(x)]), make_simple_sequence(tuple, [TypedValue(int)])
+                tuple([int(x)]),
+                SequenceValue(
+                    tuple, [(False, TypedValue(int, exact=True))], exact=True
+                ),
             )
 
             # fallback
             assert_is_value(
-                tuple(x), GenericValue(tuple, [AnyValue(AnySource.generic_argument)])
+                tuple(x),
+                GenericValue(tuple, [AnyValue(AnySource.generic_argument)], exact=True),
             )
 
             # argument that is iterable but does not have __iter__
-            assert_is_value(tuple(str(x)), GenericValue(tuple, [TypedValue(str)]))
+            assert_is_value(
+                tuple(str(x)), GenericValue(tuple, [TypedValue(str)], exact=True)
+            )
 
     @assert_passes()
     def test_union(self):
@@ -243,7 +253,9 @@ class TestSequenceImpl(TestNameCheckVisitorBase):
                 GenericValue(tuple, [TypedValue(int)])
                 | GenericValue(tuple, [TypedValue(str)]),
             )
-            assert_is_value(tuple(never), GenericValue(tuple, [NO_RETURN_VALUE]))
+            assert_is_value(
+                tuple(never), GenericValue(tuple, [NO_RETURN_VALUE], exact=True)
+            )
 
     @assert_passes()
     def test_not_iterable(self):
@@ -685,7 +697,8 @@ class TestGenericMutators(TestNameCheckVisitorBase):
             assert_is_value(
                 lst,
                 make_simple_sequence(
-                    list, [TypedValue(int), TypedValue(str), TypedValue(float)]
+                    list,
+                    [TypedValue(int), TypedValue(str), TypedValue(float, exact=True)],
                 ),
             )
 
@@ -709,7 +722,8 @@ class TestGenericMutators(TestNameCheckVisitorBase):
             assert_is_value(
                 lst,
                 make_simple_sequence(
-                    list, [TypedValue(int), TypedValue(str), TypedValue(float)]
+                    list,
+                    [TypedValue(int), TypedValue(str), TypedValue(float, exact=True)],
                 ),
             )
 
@@ -897,6 +911,8 @@ class TestGenericMutators(TestNameCheckVisitorBase):
 
         from typing_extensions import TypedDict
 
+        from pycroscope.extensions import Exact
+
         class TD(TypedDict):
             a: int
             b: str
@@ -912,7 +928,9 @@ class TestGenericMutators(TestNameCheckVisitorBase):
             incomplete_value = {"a": str(TD)}
             assert_is_value(
                 incomplete_value,
-                DictIncompleteValue(dict, [KVPair(KnownValue("a"), TypedValue(str))]),
+                DictIncompleteValue(
+                    dict, [KVPair(KnownValue("a"), TypedValue(str, exact=True))]
+                ),
             )
             assert_type(incomplete_value.setdefault("b"), None)
             assert_is_value(
@@ -920,18 +938,18 @@ class TestGenericMutators(TestNameCheckVisitorBase):
                 DictIncompleteValue(
                     dict,
                     [
-                        KVPair(KnownValue("a"), TypedValue(str)),
+                        KVPair(KnownValue("a"), TypedValue(str, exact=True)),
                         KVPair(KnownValue("b"), KnownValue(None)),
                     ],
                 ),
             )
-            assert_type(incomplete_value.setdefault("a"), str | None)
+            assert_type(incomplete_value.setdefault("a"), Exact[str] | None)
             assert_is_value(
                 incomplete_value,
                 DictIncompleteValue(
                     dict,
                     [
-                        KVPair(KnownValue("a"), TypedValue(str)),
+                        KVPair(KnownValue("a"), TypedValue(str, exact=True)),
                         KVPair(KnownValue("b"), KnownValue(None)),
                         KVPair(KnownValue("a"), KnownValue(None), is_required=False),
                     ],
@@ -943,29 +961,46 @@ class TestGenericMutators(TestNameCheckVisitorBase):
             assert_is_value(
                 weak_dict,
                 DictIncompleteValue(
-                    dict, [KVPair(TypedValue(int), TypedValue(str), is_many=True)]
+                    dict,
+                    [
+                        KVPair(
+                            TypedValue(int), TypedValue(str, exact=True), is_many=True
+                        )
+                    ],
                 ),
             )
-            assert_type(weak_dict.setdefault(3, str(TD)), str)
+            assert_type(weak_dict.setdefault(3, str(TD)), Exact[str])
 
             assert_is_value(
                 weak_dict,
                 DictIncompleteValue(
                     dict,
                     [
-                        KVPair(TypedValue(int), TypedValue(str), is_many=True),
-                        KVPair(KnownValue(3), TypedValue(str), is_required=False),
+                        KVPair(
+                            TypedValue(int), TypedValue(str, exact=True), is_many=True
+                        ),
+                        KVPair(
+                            KnownValue(3),
+                            TypedValue(str, exact=True),
+                            is_required=False,
+                        ),
                     ],
                 ),
             )
-            assert_type(weak_dict.setdefault(3), str | None)
+            assert_type(weak_dict.setdefault(3), Exact[str] | None)
             assert_is_value(
                 weak_dict,
                 DictIncompleteValue(
                     dict,
                     [
-                        KVPair(TypedValue(int), TypedValue(str), is_many=True),
-                        KVPair(KnownValue(3), TypedValue(str), is_required=False),
+                        KVPair(
+                            TypedValue(int), TypedValue(str, exact=True), is_many=True
+                        ),
+                        KVPair(
+                            KnownValue(3),
+                            TypedValue(str, exact=True),
+                            is_required=False,
+                        ),
                         KVPair(KnownValue(3), KnownValue(None), is_required=False),
                     ],
                 ),
@@ -984,6 +1019,8 @@ class TestGenericMutators(TestNameCheckVisitorBase):
         from typing import Dict
 
         from typing_extensions import Literal, NotRequired, TypedDict
+
+        from pycroscope.extensions import Exact
 
         class TD(TypedDict):
             a: int
@@ -1004,13 +1041,13 @@ class TestGenericMutators(TestNameCheckVisitorBase):
                 DictIncompleteValue(
                     dict,
                     [
-                        KVPair(KnownValue("a"), TypedValue(str)),
+                        KVPair(KnownValue("a"), TypedValue(str, exact=True)),
                         KVPair(KnownValue("c"), KnownValue(42)),
                     ],
                 ),
             )
             incomplete_value.pop("b")  # E: incompatible_argument
-            assert_type(incomplete_value.pop("a"), str)
+            assert_type(incomplete_value.pop("a"), Exact[str])
             assert_is_value(
                 incomplete_value,
                 DictIncompleteValue(dict, [KVPair(KnownValue("c"), KnownValue(42))]),
@@ -1421,21 +1458,25 @@ class TestSequenceGetItem(TestNameCheckVisitorBase):
     def test_list_index(self):
         from typing_extensions import Literal
 
+        from pycroscope.extensions import Exact
+
         def capybara(x):
             lst = ["a", "b", int(x)]
             assert_type(lst[0], Literal["a"])
-            assert_type(lst[2], int)
+            assert_type(lst[2], Exact[int])
             assert_type(lst[-2], Literal["b"])
-            assert_type(lst[5], Literal["a", "b"] | int)
+            assert_type(lst[5], Literal["a", "b"] | Exact[int])
 
     @assert_passes()
     def test_tuple_index(self):
         from typing_extensions import Literal
 
+        from pycroscope.extensions import Exact
+
         def capybara(x):
             tpl = ("a", "b", int(x))
             assert_type(tpl[0], Literal["a"])
-            assert_type(tpl[2], int)
+            assert_type(tpl[2], Exact[int])
             assert_type(tpl[-2], Literal["b"])
             assert_is_value(tpl[5], AnyValue(AnySource.error))  # E: incompatible_call
 
@@ -1730,7 +1771,8 @@ class TestDictSetItem(TestNameCheckVisitorBase):
             assert_is_value(
                 dct,
                 DictIncompleteValue(
-                    dict, [KVPair(TypedValue(int), KnownValue(1), is_many=True)]
+                    dict,
+                    [KVPair(TypedValue(int, exact=True), KnownValue(1), is_many=True)],
                 ),
             )
             dct["x"] = "y"
@@ -1739,7 +1781,9 @@ class TestDictSetItem(TestNameCheckVisitorBase):
                 DictIncompleteValue(
                     dict,
                     [
-                        KVPair(TypedValue(int), KnownValue(1), is_many=True),
+                        KVPair(
+                            TypedValue(int, exact=True), KnownValue(1), is_many=True
+                        ),
                         KVPair(KnownValue("x"), KnownValue("y")),
                     ],
                 ),
@@ -1791,6 +1835,8 @@ class TestIssubclass(TestNameCheckVisitorBase):
 
         from typing_extensions import assert_type
 
+        from pycroscope.extensions import Exact
+
         class ImplReturn(NamedTuple):
             return_value: object
             constraint: int
@@ -1800,7 +1846,7 @@ class TestIssubclass(TestNameCheckVisitorBase):
             if isinstance(x, ImplReturn):
                 assert_type(x, ImplReturn)
                 x = ImplReturn(y, x.constraint, x.no_return_unless)
-                assert_type(x, ImplReturn)
+                assert_type(x, Exact[ImplReturn])
             else:
                 assert_type(x, list[int])
 

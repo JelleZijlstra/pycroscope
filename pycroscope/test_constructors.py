@@ -10,6 +10,8 @@ class TestConstructors(TestNameCheckVisitorBase):
     def test_inherited_new_self(self):
         from typing_extensions import Self, assert_type
 
+        from pycroscope.extensions import Exact
+
         class Base:
             def __new__(cls, x: int) -> Self:
                 return super().__new__(cls)
@@ -18,8 +20,8 @@ class TestConstructors(TestNameCheckVisitorBase):
             pass
 
         def check(cls: type[Base]) -> None:
-            assert_type(Base(1), Base)
-            assert_type(Child(1), Child)
+            assert_type(Base(1), Exact[Base])
+            assert_type(Child(1), Exact[Child])
             assert_type(cls(1), Base)
             Child("bad")  # E: incompatible_argument
             cls("bad")  # E: incompatible_argument
@@ -51,6 +53,8 @@ class TestConstructors(TestNameCheckVisitorBase):
     def test_unannotated_metaclass_return(self):
         from typing_extensions import assert_type
 
+        from pycroscope.extensions import Exact
+
         class Meta(type):
             def __call__(self):
                 return super().__call__()
@@ -59,7 +63,7 @@ class TestConstructors(TestNameCheckVisitorBase):
             pass
 
         def check() -> None:
-            assert_type(C(), C)
+            assert_type(C(), Exact[C])
             C(1)  # E: incompatible_call
 
     def test_hasattr_constructor_does_not_add_object_overload(self):
@@ -102,6 +106,8 @@ class TestConstructors(TestNameCheckVisitorBase):
 
         from typing_extensions import Self, assert_type
 
+        from pycroscope.extensions import Exact
+
         T = TypeVar("T")
 
         class Meta2(type):
@@ -122,7 +128,7 @@ class TestConstructors(TestNameCheckVisitorBase):
 
         def capybara() -> None:
             assert_type(Class2(), int | Meta2)
-            assert_type(Class3(1), Class3)
+            assert_type(Class3(1), Exact[Class3])
 
     @assert_passes()
     def test_runtime_constructor_prefers_init_when_new_returns_self(self):
@@ -477,13 +483,15 @@ class TestConstructors(TestNameCheckVisitorBase):
         import does_not_exist  # noqa: F401
         from typing_extensions import Generic, Self, TypeVar, assert_type
 
+        from pycroscope.extensions import Exact
+
         T = TypeVar("T")
 
         class Box(Generic[T]):
             def __new__(cls, value: T) -> Self:
                 return super().__new__(cls)
 
-        assert_type(Box[float](1), Box[float | int])
+        assert_type(Box[float](1), Exact[Box[float | int]])
 
     @assert_passes(allow_import_failures=True)
     def test_overloaded_constructor_prefers_synthetic_signature(self):
@@ -491,6 +499,8 @@ class TestConstructors(TestNameCheckVisitorBase):
 
         import does_not_exist  # noqa: F401
         from typing_extensions import assert_type
+
+        from pycroscope.extensions import Exact
 
         T = TypeVar("T")
 
@@ -507,6 +517,192 @@ class TestConstructors(TestNameCheckVisitorBase):
             def __init__(self, value: Any) -> None:
                 pass
 
-        assert_type(Box(0), Box[list[int]])
-        assert_type(Box(""), Box[set[str]])
-        assert_type(Box(3.0), Box[float])
+        assert_type(Box(0), Exact[Box[list[int]]])
+        assert_type(Box(""), Exact[Box[set[str]]])
+        assert_type(Box(3.0), Exact[Box[float]])
+
+
+class TestExactConstructors(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_constructor(self):
+        from typing_extensions import assert_type
+
+        from pycroscope.extensions import Exact
+
+        class A:
+            pass
+
+        class B(A):
+            pass
+
+        class Factory:
+            def __new__(cls) -> "Factory":
+                return object.__new__(Child)
+
+        class Child(Factory):
+            pass
+
+        def accept(t: type[Exact[A]]) -> None:
+            pass
+
+        def check(cls: type[A]) -> None:
+            assert_type(A(), Exact[A])
+            assert_type(A(), A)  # E: inference_failure
+            assert_type(B(), Exact[B])
+            accept(cls)  # E: incompatible_argument
+            assert_type(Factory(), Exact[Factory])  # E: inference_failure
+            assert_type(Child(), Factory)
+            assert_type(OSError(2, "missing"), OSError)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_metaclass_call(self):
+        from typing_extensions import TypeVar, assert_type
+
+        from pycroscope.extensions import Exact
+
+        T = TypeVar("T")
+
+        class Meta(type):
+            pass
+
+        class Custom(metaclass=Meta):
+            def __call__(self) -> int:
+                return 1
+
+        class Inherited(Custom):
+            pass
+
+        class FactoryMeta(type):
+            def __call__(self: type[T]) -> T:
+                return super().__call__()
+
+        class ChildMeta(FactoryMeta):
+            pass
+
+        class Product(metaclass=FactoryMeta):
+            pass
+
+        class SpecialProduct(Product):
+            pass
+
+        class OtherProduct(metaclass=ChildMeta):
+            pass
+
+        def check() -> None:
+            assert_type(Custom(), Exact[Custom])
+            assert_type(Inherited(), Exact[Inherited])
+            assert_type(Product(), Exact[Product])
+            assert_type(SpecialProduct(), Exact[SpecialProduct])
+            assert_type(OtherProduct(), Exact[OtherProduct])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_metaclass_return_annotations(self):
+        from typing_extensions import Self, TypeVar, assert_type
+
+        from pycroscope.extensions import Exact
+
+        T = TypeVar("T")
+
+        class GenericMeta(type):
+            def __call__(self: type[T], *args, **kwargs) -> T:
+                return super().__call__(*args, **kwargs)
+
+        class UnannotatedMeta(type):
+            def __call__(self, *args, **kwargs):
+                return super().__call__(*args, **kwargs)
+
+        class A(metaclass=GenericMeta):
+            def __init__(self, value: int):
+                self.value = value
+
+        class B(metaclass=UnannotatedMeta):
+            def __new__(cls, value: int) -> Self:
+                return super().__new__(cls)
+
+        class Plain(metaclass=UnannotatedMeta):
+            pass
+
+        class Factory(metaclass=GenericMeta):
+            def __new__(cls) -> "Factory":
+                return super().__new__(cls)
+
+        class BroadMeta(type):
+            def __call__(self, *args, **kwargs) -> "Broad":
+                return super().__call__(*args, **kwargs)
+
+        class Broad(metaclass=BroadMeta):
+            def __new__(cls) -> "Exact[Broad]":
+                raise NotImplementedError
+
+        class ExactMeta(type):
+            def __call__(self, *args, **kwargs) -> "Exact[Narrow]":
+                return super().__call__(*args, **kwargs)
+
+        class Narrow(metaclass=ExactMeta):
+            def __init__(self, value: int):
+                self.value = value
+
+        def check() -> None:
+            assert_type(A(1), Exact[A])
+            A()  # E: incompatible_call
+            assert_type(B(1), Exact[B])
+            B()  # E: incompatible_call
+            assert_type(Plain(), Exact[Plain])
+            assert_type(Factory(), Factory)
+            assert_type(Broad(), Broad)
+            assert_type(Narrow(1), Exact[Narrow])
+            Narrow()  # E: incompatible_call
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_allocator_signature(self):
+        from typing_extensions import Self, assert_type, overload
+
+        from pycroscope.extensions import Exact
+
+        class A:
+            def __new__(cls) -> Self:
+                return super().__new__(cls)
+
+        class B(A):
+            pass
+
+        class C:
+            @classmethod
+            def make(cls) -> Self:
+                return cls(1)
+
+            def __new__(cls, x: int) -> Self:
+                return super().__new__(cls)
+
+            def __init__(self, x: int):
+                self.x = x
+
+        class D:
+            def __new__(cls) -> "Exact[D]":
+                raise NotImplementedError
+
+            def __init__(self) -> None:
+                pass
+
+        class Factory:
+            @overload
+            def __new__(cls, x: int) -> Self: ...
+
+            @overload
+            def __new__(cls, x: str) -> "Factory": ...
+
+            def __new__(cls, x: int | str) -> "Factory":
+                raise NotImplementedError
+
+            def __init__(self, x: int | str):
+                self.x = x
+
+        def check(cls: type[A]) -> None:
+            assert_type(A(), Exact[A])
+            assert_type(B(), Exact[B])
+            assert_type(cls(), A)
+            assert_type(C(1), Exact[C])
+            C("bad")  # E: incompatible_argument
+            assert_type(D(), Exact[D])
+            assert_type(Factory(1), Exact[Factory])
+            assert_type(Factory("x"), Factory)

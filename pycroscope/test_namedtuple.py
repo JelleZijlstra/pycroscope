@@ -65,6 +65,8 @@ class TestNamedTuple(TestNameCheckVisitorBase):
 
         from typing_extensions import assert_type
 
+        from pycroscope.extensions import Exact
+
         T = TypeVar("T")
 
         class Point(NamedTuple):
@@ -82,7 +84,7 @@ class TestNamedTuple(TestNameCheckVisitorBase):
 
         def capybara(x: float) -> None:
             pr = Property("", x)
-            assert_type(pr, Property[float])
+            assert_type(pr, Exact[Property[float]])
             assert_type(pr[1], float)
             assert_type(pr.value, float)
             Property[str]("", 3.1)  # E: incompatible_argument
@@ -94,7 +96,7 @@ class TestNamedTuple(TestNameCheckVisitorBase):
 
         DefaultProperty[int]("", 3)
         default_pr = DefaultProperty("", 3)
-        assert_type(default_pr, DefaultProperty[int])
+        assert_type(default_pr, Exact[DefaultProperty[int]])
         assert_type(default_pr.units, str)
         DefaultProperty[int]("")  # E: incompatible_call
 
@@ -141,6 +143,8 @@ class TestNamedTuple(TestNameCheckVisitorBase):
 
         from typing_extensions import assert_type
 
+        from pycroscope.extensions import Exact
+
         class Base(NamedTuple):
             x: int
             y: int
@@ -150,7 +154,7 @@ class TestNamedTuple(TestNameCheckVisitorBase):
 
         def capybara(x: int, y: int):
             child = Child(x, y)
-            assert_type(child, Child)
+            assert_type(child, Exact[Child])
             assert_type(child.x, int)
             child.label.upper()
             assert_type(child[0], int)

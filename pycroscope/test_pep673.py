@@ -776,13 +776,15 @@ class TestPEP673(TestNameCheckVisitorBase):
 
     @assert_passes()
     def test_stub(self):
+        from pycroscope.extensions import Exact
+
         def capybara():
             from _pycroscope_tests.self import X, Y
 
             x = X()
             y = Y()
-            assert_type(x, X)
-            assert_type(y, Y)
+            assert_type(x, Exact[X])
+            assert_type(y, Exact[Y])
 
             def want_x(x: X):
                 pass
