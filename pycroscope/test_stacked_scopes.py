@@ -1255,6 +1255,8 @@ class TestConstraints(TestNameCheckVisitorBase):
 
     @assert_passes()
     def test_isinstance(self):
+        from pycroscope.extensions import Exact
+
         class A(object):
             pass
 
@@ -1287,10 +1289,10 @@ class TestConstraints(TestNameCheckVisitorBase):
                     assert_type(z, B)
 
             x = B()
-            assert_type(x, B)
+            assert_type(x, Exact[B])
             if isinstance(x, A):
                 # Don't widen the type to A.
-                assert_type(x, B)
+                assert_type(x, Exact[B])
 
     @assert_passes()
     def test_isinstance_multiple_types(self):
@@ -1303,20 +1305,42 @@ class TestConstraints(TestNameCheckVisitorBase):
                 x = lst
             assert_is_value(
                 x,
-                MultiValuedValue([TypedValue(int), TypedValue(str), TypedValue(list)]),
+                MultiValuedValue(
+                    [
+                        TypedValue(int, exact=True),
+                        TypedValue(str, exact=True),
+                        TypedValue(list),
+                    ]
+                ),
             )
 
             if isinstance(x, (int, str)):
-                assert_is_value(x, MultiValuedValue([TypedValue(int), TypedValue(str)]))
+                assert_is_value(
+                    x,
+                    MultiValuedValue(
+                        [TypedValue(int, exact=True), TypedValue(str, exact=True)]
+                    ),
+                )
             else:
                 assert_type(x, list)
 
             assert_is_value(
                 x,
-                MultiValuedValue([TypedValue(int), TypedValue(str), TypedValue(list)]),
+                MultiValuedValue(
+                    [
+                        TypedValue(int, exact=True),
+                        TypedValue(str, exact=True),
+                        TypedValue(list),
+                    ]
+                ),
             )
             if isinstance(x, int) or isinstance(x, str):
-                assert_is_value(x, MultiValuedValue([TypedValue(int), TypedValue(str)]))
+                assert_is_value(
+                    x,
+                    MultiValuedValue(
+                        [TypedValue(int, exact=True), TypedValue(str, exact=True)]
+                    ),
+                )
             else:
                 assert_type(x, list)
 
@@ -1924,6 +1948,8 @@ class TestConstraints(TestNameCheckVisitorBase):
 
     @assert_passes()
     def test_comprehension(self):
+        from pycroscope.extensions import Exact
+
         def maybe_int(x):
             if x:
                 return int(x)
@@ -1931,14 +1957,19 @@ class TestConstraints(TestNameCheckVisitorBase):
                 return None
 
         def capybara(x, y):
-            assert_type(maybe_int(x), int | None)
+            assert_type(maybe_int(x), Exact[int] | None)
 
             lst = [maybe_int(elt) for elt in y]
             assert_is_value(
-                lst, SequenceValue(list, [(True, TypedValue(int) | KnownValue(None))])
+                lst,
+                SequenceValue(
+                    list, [(True, TypedValue(int, exact=True) | KnownValue(None))]
+                ),
             )
             lst2 = [elt for elt in lst if elt]
-            assert_is_value(lst2, SequenceValue(list, [(True, TypedValue(int))]))
+            assert_is_value(
+                lst2, SequenceValue(list, [(True, TypedValue(int, exact=True))])
+            )
 
     @assert_passes()
     def test_comprehension_composite(self):
@@ -2329,6 +2360,8 @@ class TestComposite(TestNameCheckVisitorBase):
 
     @assert_passes()
     def test_conditional_attribute_assign(self):
+        from pycroscope.extensions import Exact
+
         class Capybara(object):
             def __init__(self, x):
                 self.x = int(x)
@@ -2337,7 +2370,7 @@ class TestComposite(TestNameCheckVisitorBase):
                 if cond:
                     self.x = int(val)
                 x = self.x
-                assert_type(x, int)
+                assert_type(x, Exact[int])
 
     @assert_passes()
     def test_attribute_to_never(self):
@@ -2379,7 +2412,8 @@ class TestComposite(TestNameCheckVisitorBase):
 
         def capybara(box: Box):
             assert_is_value(
-                bool(box.items[1] == 1 or box.items[1] == 2), TypedValue(bool)
+                bool(box.items[1] == 1 or box.items[1] == 2),
+                TypedValue(bool, exact=True),
             )
             repeated_truthiness = box.items[1] and box.items[1] and box.items[1]
             assert_is_value(

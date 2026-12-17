@@ -1192,6 +1192,26 @@ class TypeObject:
             return TypedValue(type(self.typ))
         return TypedValue(type)  # placeholder
 
+    def get_allocator(self) -> SelectedAttribute | None:
+        """Find the unbound __new__ before Self is specialized to the class."""
+        runtime, stub = self._select_declared_attribute("__new__")
+        # Use a stub for the same allocator, but don't use an inherited
+        # stub when the runtime class overrides it (e.g. OSError).
+        if stub is not None:
+            if runtime is None or stub.mro_index <= runtime.mro_index:
+                return stub
+            # Extension types may expose their constructor entirely through
+            # __init__ in stubs, with an implicit object.__new__.
+            if (
+                stub.owner.typ is object
+                and self._checker.ts_finder.get_direct_symbol(
+                    runtime.owner.typ, "__init__"
+                )
+                is not None
+            ):
+                return stub
+        return runtime
+
     def get_metaclass_call(self) -> Value | None:
         """Look up an unbound metaclass __call__ override, including inherited ones."""
         if isinstance(self.typ, type):

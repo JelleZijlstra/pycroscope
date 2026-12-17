@@ -225,6 +225,8 @@ class TestRelations(TestNameCheckVisitorBase):
 
         from typing_extensions import ParamSpec, assert_type
 
+        from pycroscope.extensions import Exact
+
         U = TypeVar("U")
         P = ParamSpec("P")
 
@@ -241,7 +243,7 @@ class TestRelations(TestNameCheckVisitorBase):
 
         def capybara(x: int) -> None:
             y1 = Y(callback_a, x)
-            assert_type(y1, Y[int, [int]])
+            assert_type(y1, Exact[Y[int, [int]]])
             y2 = y1.f
             assert_type(y2, Callable[[int], str])
 
@@ -696,7 +698,7 @@ class TestExact(TestNameCheckVisitorBase):
             assert_type(a.x, int)
             return a
 
-        def cls(t: type[Exact[A]]) -> A:
+        def cls(t: type[Exact[A]]) -> Exact[A]:
             return t()
 
         def check(a: A, b: B, x: Exact[A] | B) -> None:
@@ -797,7 +799,7 @@ class TestExact(TestNameCheckVisitorBase):
             assert_type(x, Never)
             assert_type(y, Never)
             assert_type(a.__class__, type[Exact[A]])
-            assert_type(type(a)(1), A)
+            assert_type(type(a)(1), Exact[A])
             type(a)("bad")  # E: incompatible_argument
             if a is b:  # E: unsafe_comparison
                 pass
@@ -825,12 +827,13 @@ class TestExact(TestNameCheckVisitorBase):
 
         def check(value: Exact[Box[int]], base: Exact[Base]) -> None:
             assert_type(unpack(value), int)
+            assert_type(unpack(Box[int](1)), int)
             assert_type(value.data, int)
             assert_type(Box[Exact[float]](1.0).data, Exact[float])
             Box[Exact[float]](1)  # E: incompatible_argument
             assert_type(Box(int()).data, int)
             box = Box(base)
-            assert_type(box, Box[Base])
+            assert_type(box, Exact[Box[Base]])
             box.data = Derived()
             assert_type(Box[Exact[Base]](base).data, Exact[Base])
 
@@ -907,7 +910,7 @@ class TestExact(TestNameCheckVisitorBase):
         def check(cls: type[Exact[Box[int]]], box: Exact[Box[int]]) -> None:
             assert_type(type(box), type[Exact[Box[int]]])
             assert_type(box.__class__, type[Exact[Box[int]]])
-            assert_type(cls(1), Box[int])
+            assert_type(cls(1), Exact[Box[int]])
             strings(cls)  # E: incompatible_argument
             cls("bad")  # E: incompatible_argument
             type(box)("bad")  # E: incompatible_argument

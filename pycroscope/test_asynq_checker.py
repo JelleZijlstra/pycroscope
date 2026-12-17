@@ -506,6 +506,8 @@ class TestAsyncMethods(TestAsynqBase):
 
         from asynq import asynq
 
+        from pycroscope.extensions import Exact
+
         class Capybara(object):
             def __init__(self, x):
                 self.x = x
@@ -520,7 +522,7 @@ class TestAsyncMethods(TestAsynqBase):
         @asynq()
         def use_capybara(x):
             cap = Capybara(x)
-            assert_type((yield cap.get_async()), int)
+            assert_type((yield cap.get_async()), Exact[int])
             pool = multiprocessing.Pool()
             # should not try to use map_async
             pool.map(len, [(1,)])

@@ -95,6 +95,8 @@ class TestBoolOp(TestNameCheckVisitorBase):
     def test(self):
         from typing_extensions import Literal
 
+        from pycroscope.extensions import Exact
+
         def capybara(x):
             if x:
                 cond = str(x)
@@ -102,11 +104,11 @@ class TestBoolOp(TestNameCheckVisitorBase):
             else:
                 cond = None
                 cond2 = None
-            assert_type(cond, str | None)
+            assert_type(cond, Exact[str] | None)
             assert_type(cond2, Literal[True] | None)
-            assert_type(cond and 1, str | Literal[1] | None)
+            assert_type(cond and 1, Exact[str] | Literal[1] | None)
             assert_type(cond2 and 1, Literal[1] | None)
-            assert_type(cond or 1, str | Literal[1])
+            assert_type(cond or 1, Exact[str] | Literal[1])
             assert_type(cond2 or 1, Literal[True, 1])
 
         def hutia(x=None):

@@ -57,10 +57,28 @@ def example(value: int) -> None:
         encode(value)
 ```
 
-Literals and instances of final classes can satisfy an exact type.
+Pycroscope recognizes literals, instances of final classes, and direct
+constructor calls when it can determine the result's class. For a direct
+call `C()`, pycroscope infers `Exact[C]` if the selected `__new__` returns
+`Self`, including when the method is inherited. A factory that can return
+a subclass should annotate `__new__` with `C` instead. Calls through a
+variable of type `type[C]` do not imply an exact result.
+
+For a custom metaclass, pycroscope follows `__new__` when the metaclass
+inherits `type.__call__`, omits the return annotation on `__call__`, or
+returns the instance type of its receiver, as in
+`def __call__(cls: type[T], *args, **kwargs) -> T`. An explicit return
+annotation of `C` leaves the result broad, while `Exact[C]` requires an
+exact instance.
+
 An identity check works in either order. The negative branch excludes
 alternatives known to have that exact class, while retaining possible
 subclasses.
+
+`assert_type` checks type equivalence. For a non-final class `C` with an
+ordinary constructor, `assert_type(C(), Exact[C])` passes and
+`assert_type(C(), C)` fails. Assigning the result to a variable of type `C`
+is still valid.
 
 When inferring generic arguments, pycroscope widens exact types wherever it
 widens literals. For example, suppose `Box[T]` stores its argument in a

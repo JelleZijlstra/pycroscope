@@ -512,13 +512,15 @@ class TestProperty(TestNameCheckVisitorBase):
 
     @assert_passes()
     def test_local_return(self):
+        from pycroscope.extensions import Exact
+
         class X:
             @property
             def foo(self):
                 return str(1)
 
         def capybara() -> None:
-            assert_type(X().foo, str)
+            assert_type(X().foo, Exact[str])
 
 
 class TestShadowing(TestNameCheckVisitorBase):
@@ -619,7 +621,11 @@ class TestCalls(TestNameCheckVisitorBase):
             def func(*args: *tuple[int, *Ts, T]) -> tuple[T, *Ts]:
                 raise NotImplementedError
 
+            class A:
+                pass
+
             def capybara(flag: bool) -> None:
+                assert_type(func(0, A(), 1), tuple[int, A])
                 trailing = 1 if flag else 2.0
                 middle = 3j if flag else 4.0
                 assert_type(
@@ -752,29 +758,35 @@ class TestCalls(TestNameCheckVisitorBase):
 
     @assert_passes()
     def test_override__call__(self):
+        from pycroscope.extensions import Exact
+
         class WithCall(object):
             def __call__(self, arg):
                 return arg * 2
 
         def capybara(x):
             obj = WithCall()
-            assert_type(obj, WithCall)
+            assert_type(obj, Exact[WithCall])
             assert_is_value(obj(x), AnyValue(AnySource.unannotated))
 
     @assert_passes()
     def test__call__annotated(self):
+        from pycroscope.extensions import Exact
+
         class WithCall(object):
             def __call__(self, arg: int) -> int:
                 return arg * 2
 
         def capybara(x: int):
             obj = WithCall()
-            assert_type(obj, WithCall)
+            assert_type(obj, Exact[WithCall])
             assert_type(obj(x), int)
             obj("x")  # E: incompatible_argument
 
     @assert_passes()
     def test__call__starargs(self):
+        from pycroscope.extensions import Exact
+
         class WithCall(object):
             def __call__(*args) -> int:  # E: method_first_arg
                 return 42
@@ -785,7 +797,7 @@ class TestCalls(TestNameCheckVisitorBase):
 
         def capybara(x: int):
             obj = WithCall()
-            assert_type(obj, WithCall)
+            assert_type(obj, Exact[WithCall])
             assert_type(obj(x), int)
             assert_type(obj("x"), int)
 
@@ -815,9 +827,11 @@ class TestCalls(TestNameCheckVisitorBase):
 
     @assert_passes()
     def test_type_inference_for_type_call(self):
+        from pycroscope.extensions import Exact
+
         def fn():
             capybara = int("3")
-            assert_type(capybara, int)
+            assert_type(capybara, Exact[int])
 
     @assert_passes()
     def test_required_kwonly_args(self):
@@ -970,6 +984,7 @@ class TestCalls(TestNameCheckVisitorBase):
     @assert_passes()
     def test_set__name__(self):
         import pycroscope.tests
+        from pycroscope.extensions import Exact
 
         class A:
             def __init__(self) -> None:
@@ -979,8 +994,10 @@ class TestCalls(TestNameCheckVisitorBase):
         A.__init__.__name__ = "B"
 
         def capybara():
-            assert_type(A(), A)
-            assert_type(pycroscope.tests.WhatIsMyName(), pycroscope.tests.WhatIsMyName)
+            assert_type(A(), Exact[A])
+            assert_type(
+                pycroscope.tests.WhatIsMyName(), Exact[pycroscope.tests.WhatIsMyName]
+            )
 
     @assert_passes()
     def test_star_args(self):
@@ -1864,12 +1881,14 @@ class TestOverload(TestNameCheckVisitorBase):
 
     @assert_passes()
     def test_nested_class(self):
+        from pycroscope.extensions import Exact
+
         class Outer:
             class Inner:
                 pass
 
         def capybara():
-            assert_type(Outer.Inner(), Outer.Inner)
+            assert_type(Outer.Inner(), Exact[Outer.Inner])
 
     @assert_passes()
     def test_typeshed_overload(self):
@@ -2694,6 +2713,7 @@ class TestUnpack(TestNameCheckVisitorBase):
     def test_typevartuple_generic_class_static_fallback(self):
         self.assert_passes(
             """
+            from pycroscope.extensions import Exact
             from typing import Generic, NewType, TypeVarTuple, assert_type
 
             Shape = TypeVarTuple("Shape")
@@ -2709,7 +2729,7 @@ class TestUnpack(TestNameCheckVisitorBase):
                 raise NotImplementedError
 
             def check(x: Array[Height], z: Array[Height, Width]) -> None:
-                assert_type(Array((Height(1), Width(2))), Array[Height, Width])
+                assert_type(Array((Height(1), Width(2))), Exact[Array[Height, Width]])
 
                 class Bad(Generic[Shape]):  # E: invalid_base
                     ...

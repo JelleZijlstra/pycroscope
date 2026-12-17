@@ -37,6 +37,8 @@ class TestTypeVar(TestNameCheckVisitorBase):
 
         from typing_extensions import Literal
 
+        from pycroscope.extensions import Exact
+
         T = TypeVar("T")
 
         def id(obj: T) -> T:
@@ -58,7 +60,7 @@ class TestTypeVar(TestNameCheckVisitorBase):
             assert_type(id(3), Literal[3])
             assert_type(id(x), str)
             assert_type(get_one(xs), int)
-            assert_type(get_one([int(3)]), int)
+            assert_type(get_one([int(3)]), Exact[int])
             # This one doesn't work yet because we don't know how to go from
             # KnownValue([3]) to a GenericValue of some sort, so we can't yet
             # prove a Literal return here.
@@ -775,14 +777,16 @@ class TestTypeVar(TestNameCheckVisitorBase):
             DefaultP = ParamSpec("DefaultP", default=[str, int])
             DefaultTs = TypeVarTuple("DefaultTs", default=Unpack[tuple[str, int]])
 
+            from pycroscope.extensions import Exact
+
             class ClassParamSpec(Generic[DefaultP]): ...
 
             class ClassTypeVarTuple(Generic[*DefaultTs]): ...
 
             def capybara() -> None:
-                assert_type(ClassParamSpec(), ClassParamSpec[str, int])
-                assert_type(ClassTypeVarTuple(), ClassTypeVarTuple[str, int])
-                assert_type(ClassTypeVarTuple[int, bool](), ClassTypeVarTuple[int, bool])
+                assert_type(ClassParamSpec(), Exact[ClassParamSpec[str, int]])
+                assert_type(ClassTypeVarTuple(), Exact[ClassTypeVarTuple[str, int]])
+                assert_type(ClassTypeVarTuple[int, bool](), Exact[ClassTypeVarTuple[int, bool]])
         """)
 
     @skip_before((3, 11))
@@ -979,6 +983,8 @@ class TestTypeVar(TestNameCheckVisitorBase):
 
         from typing_extensions import TypeVar, assert_type
 
+        from pycroscope.extensions import Exact
+
         T1 = TypeVar("T1")
         T2 = TypeVar("T2")
         DefaultIntT = TypeVar("DefaultIntT", default=int)
@@ -1001,8 +1007,8 @@ class TestTypeVar(TestNameCheckVisitorBase):
 
         x1: type[Bar[str]] = Bar  # ok
         x2: type[Bar[int]] = Bar  # E: incompatible_assignment
-        assert_type(Bar(), Bar[str])
-        assert_type(Bar[bool](), Bar[bool])
+        assert_type(Bar(), Exact[Bar[str]])
+        assert_type(Bar[bool](), Exact[Bar[bool]])
 
         class Foo(SubclassMe[float]): ...
 
@@ -1022,6 +1028,8 @@ class TestTypeVar(TestNameCheckVisitorBase):
 
         from typing_extensions import TypeVar, assert_type
 
+        from pycroscope.extensions import Exact
+
         T = TypeVar("T")
         DefaultListT = TypeVar("DefaultListT", default=list[T])
 
@@ -1034,7 +1042,7 @@ class TestTypeVar(TestNameCheckVisitorBase):
         def capybara(box: Box[int]) -> None:
             assert_type(box.value, list[int])
 
-        assert_type(Box[int]([]), Box[int, list[int]])
+        assert_type(Box[int]([]), Exact[Box[int, list[int]]])
 
 
 class TestSolve(TestNameCheckVisitorBase):
@@ -1840,6 +1848,8 @@ class TestGenericClasses(TestNameCheckVisitorBase):
 
         from typing_extensions import assert_type
 
+        from pycroscope.extensions import Exact
+
         T = TypeVar("T")
 
         class Node(Generic[T]):
@@ -1852,8 +1862,8 @@ class TestGenericClasses(TestNameCheckVisitorBase):
         def capybara() -> None:
             n1 = Node[int]()
             n2 = Node[str]()
-            assert_type(n1, Node[int])
-            assert_type(n2, Node[str])
+            assert_type(n1, Exact[Node[int]])
+            assert_type(n2, Exact[Node[str]])
             assert_type(Node[int]().label, int)
 
             Node[int](0)

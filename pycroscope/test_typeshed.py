@@ -75,7 +75,8 @@ _INITNEW_SIMPLE_VALUE = TypedValue(
         "_pycroscope_tests.initnew",
         "simple",
         identity="_pycroscope_tests.initnew.simple",
-    )
+    ),
+    exact=True,
 )
 _INITNEW_MY_ENUMERATE_VALUE = GenericValue(
     class_owner_from_qualname(
@@ -85,6 +86,7 @@ _INITNEW_MY_ENUMERATE_VALUE = GenericValue(
     ),
     [KnownValue(1)],
     weak=True,
+    exact=True,
 )
 _INITNEW_OVERLOADINIT_VALUE = GenericValue(
     class_owner_from_qualname(
@@ -94,6 +96,7 @@ _INITNEW_OVERLOADINIT_VALUE = GenericValue(
     ),
     [KnownValue(2)],
     weak=True,
+    exact=True,
 )
 _INITNEW_SIMPLENEW_VALUE = TypedValue(
     class_owner_from_qualname(
@@ -714,11 +717,15 @@ class TestConstructors(TestNameCheckVisitorBase):
 
     @assert_passes()
     def test_typeshed_constructors(self):
+        from pycroscope.extensions import Exact
+
         def capybara(x):
-            assert_type(int(x), int)
+            assert_type(int(x), Exact[int])
             assert_is_value(
                 frozenset(),
-                GenericValue(frozenset, [AnyValue(AnySource.generic_argument)]),
+                GenericValue(
+                    frozenset, [AnyValue(AnySource.generic_argument)], exact=True
+                ),
             )
 
             assert_is_value(type("x"), KnownValue(str))
@@ -1315,8 +1322,10 @@ class TestIntegration(TestNameCheckVisitorBase):
 
     @assert_passes()
     def test_frozenset(self):
+        from pycroscope.extensions import Exact
+
         def capybara(x: int):
-            assert_type(frozenset([x]), frozenset[int])
+            assert_type(frozenset([x]), Exact[frozenset[int]])
 
 
 class TestNestedClass(TestNameCheckVisitorBase):

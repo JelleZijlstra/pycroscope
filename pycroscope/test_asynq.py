@@ -27,7 +27,6 @@ from .value import (
     DictIncompleteValue,
     KnownValue,
     KVPair,
-    TypedValue,
     assert_is_value,
 )
 
@@ -83,6 +82,8 @@ class TestUnwrapYield(TestNameCheckVisitorBase):
         from asynq import asynq
         from typing_extensions import Literal
 
+        from pycroscope.extensions import Exact
+
         @asynq()
         def async_fn(n):
             return "async_fn"
@@ -101,7 +102,7 @@ class TestUnwrapYield(TestNameCheckVisitorBase):
             val1 = yield async_fn.asynq(1)
             assert_type(val1, Literal["async_fn"])
             val2 = yield square.asynq(3)
-            assert_type(val2, int)
+            assert_type(val2, Exact[int])
 
             val3, val4 = yield async_fn.asynq(1), async_fn.asynq(2)
             assert_type(val3, Literal["async_fn"])
@@ -114,18 +115,25 @@ class TestUnwrapYield(TestNameCheckVisitorBase):
             assert_is_value(
                 vals1,
                 make_simple_sequence(
-                    list, [TypedValue(int), TypedValue(int), TypedValue(int)]
+                    list,
+                    [
+                        TypedValue(int, exact=True),
+                        TypedValue(int, exact=True),
+                        TypedValue(int, exact=True),
+                    ],
                 ),
             )
 
             vals2 = yield [square.asynq(i) for i in ints]
             for val in vals2:
-                assert_type(val, int)
+                assert_type(val, Exact[int])
 
             vals3 = yield {1: square.asynq(1)}
             assert_is_value(
                 vals3,
-                DictIncompleteValue(dict, [KVPair(KnownValue(1), TypedValue(int))]),
+                DictIncompleteValue(
+                    dict, [KVPair(KnownValue(1), TypedValue(int, exact=True))]
+                ),
             )
 
             vals4 = yield {i: square.asynq(i) for i in ints}
@@ -136,7 +144,7 @@ class TestUnwrapYield(TestNameCheckVisitorBase):
                     [
                         KVPair(
                             KnownValue(0) | KnownValue(1) | KnownValue(2),
-                            TypedValue(int),
+                            TypedValue(int, exact=True),
                             is_many=True,
                         )
                     ],
@@ -212,6 +220,8 @@ class TestReturn(TestNameCheckVisitorBase):
         from asynq import AsyncTask, ConstFuture, FutureBase, async_proxy, asynq
         from typing_extensions import Literal
 
+        from pycroscope.extensions import Exact
+
         def returns_3():
             return 3
 
@@ -245,7 +255,7 @@ class TestReturn(TestNameCheckVisitorBase):
             assert_is_value(
                 async_fn.asynq(), AsyncTaskIncompleteValue(AsyncTask, KnownValue(3))
             )
-            assert_type(WithAProperty().this_is_one, str)
+            assert_type(WithAProperty().this_is_one, Exact[str])
             assert_is_value(pure_async_proxy(oid), AnyValue(AnySource.unannotated))
             assert_is_value(impure_async_proxy(), AnyValue(AnySource.unannotated))
             assert_is_value(

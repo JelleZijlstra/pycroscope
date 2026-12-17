@@ -273,7 +273,7 @@ def test_annotation():
     ConfiguredNameCheckVisitor(
         "<test input>", "int()", tree, module=ast, annotate=True, checker=checker
     ).check()
-    assert TypedValue(int) == tree.inferred_value
+    assert TypedValue(int, exact=True) == tree.inferred_value
 
 
 class TestImportFailureHandling(TestNameCheckVisitorBase):
@@ -1205,13 +1205,15 @@ class TestImportFailureHandlingCodeSamples(TestNameCheckVisitorBase):
 
         from typing_extensions import assert_type
 
+        from pycroscope.extensions import Exact
+
         class Point(NamedTuple):
             x: int
             y: int
 
         def f(x: int, y: int) -> None:
             point = Point(x, y)
-            assert_type(point, Point)
+            assert_type(point, Exact[Point])
             assert_type(point[0], int)
 
     @assert_passes(run_in_both_module_modes=True)
@@ -1809,13 +1811,14 @@ class TestNameCheckVisitor(TestNameCheckVisitorBase):
 
     @assert_passes()
     def test_double_assignment(self):
+        from pycroscope.extensions import Exact
         from pycroscope.tests import PropertyObject
 
         def capybara(aid):
             answer = PropertyObject(aid)
             print(answer)
             answer = PropertyObject(aid)
-            assert_type(answer, PropertyObject)
+            assert_type(answer, Exact[PropertyObject])
 
     @assert_passes()
     def test_duplicate_method(self):
@@ -2106,12 +2109,14 @@ class TestSubclassValue(TestNameCheckVisitorBase):
     def test_named_generic_alias_factory_preserves_specialized_return(self):
         from typing_extensions import assert_type
 
+        from pycroscope.extensions import Exact
+
         ListFactory = list[int]
         DictFactory = dict[str, int]
 
         def capybara() -> None:
-            assert_type(ListFactory(), list[int])
-            assert_type(DictFactory(), dict[str, int])
+            assert_type(ListFactory(), Exact[list[int]])
+            assert_type(DictFactory(), Exact[dict[str, int]])
 
     @assert_passes(run_in_both_module_modes=True)
     def test_generic_constructor_infers_widened_type_args(self):
@@ -2119,14 +2124,16 @@ class TestSubclassValue(TestNameCheckVisitorBase):
 
         from typing_extensions import assert_type
 
+        from pycroscope.extensions import Exact
+
         T = TypeVar("T")
 
         class Box(Generic[T]):
             def __init__(self, value: T) -> None:
                 pass
 
-        assert_type(Box(1), Box[int])
-        assert_type(Box(1.0), Box[float])
+        assert_type(Box(1), Exact[Box[int]])
+        assert_type(Box(1.0), Exact[Box[float]])
 
     @assert_passes()
     def test_init_self_annotation_disallows_class_scoped_typevars(self):
@@ -2371,13 +2378,15 @@ class TestClassAttributeChecker(TestNameCheckVisitorBase):
 
     @assert_passes()
     def test_base_attribute(self):
+        from pycroscope.extensions import Exact
+
         class Capybara(object):
             def __init__(self, obj):
                 self.obj = str(obj)
 
         class Neochoerus(Capybara):
             def eat(self):
-                assert_type(self.obj, str)
+                assert_type(self.obj, Exact[str])
 
     @assert_passes()
     def test_browser_attribute_is_ignored_for_webtest_style_classes(self):
@@ -3336,13 +3345,15 @@ class TestTaxonomyDistilledRegressions(TestNameCheckVisitorBase):
 class TestBadRaise(TestNameCheckVisitorBase):
     @assert_passes()
     def test_raise(self):
+        from pycroscope.extensions import Exact
+
         def bad_value():
             raise 42  # E: bad_exception
 
         def bad_type():
             # make sure this isn't inferenced to KnownValue, so this tests what it's supposed to
             # test
-            assert_type(int("3"), int)
+            assert_type(int("3"), Exact[int])
             raise int("3")  # E: bad_exception
 
         def wrong_type():
@@ -3622,7 +3633,9 @@ class TestComprehensions(TestNameCheckVisitorBase):
 
         def capybara(lst):
             a = [int(x) for x in lst]
-            assert_is_value(a, SequenceValue(list, [(True, TypedValue(int))]))
+            assert_is_value(
+                a, SequenceValue(list, [(True, TypedValue(int, exact=True))])
+            )
 
             b = (0 for _ in lst)
             assert_is_value(
@@ -3637,7 +3650,14 @@ class TestComprehensions(TestNameCheckVisitorBase):
             assert_is_value(
                 c,
                 DictIncompleteValue(
-                    dict, [KVPair(TypedValue(int), TypedValue(int), is_many=True)]
+                    dict,
+                    [
+                        KVPair(
+                            TypedValue(int, exact=True),
+                            TypedValue(int, exact=True),
+                            is_many=True,
+                        )
+                    ],
                 ),
             )
 
@@ -3751,13 +3771,15 @@ class TestIterationTarget(TestNameCheckVisitorBase):
             assert_is_value(
                 lst,
                 make_simple_sequence(
-                    list, [KnownValue(1), KnownValue(2), TypedValue(int)]
+                    list, [KnownValue(1), KnownValue(2), TypedValue(int, exact=True)]
                 ),
             )
             for elt in lst:
                 assert_is_value(
                     elt,
-                    MultiValuedValue([KnownValue(1), KnownValue(2), TypedValue(int)]),
+                    MultiValuedValue(
+                        [KnownValue(1), KnownValue(2), TypedValue(int, exact=True)]
+                    ),
                 )
 
     @assert_passes()
@@ -3902,25 +3924,29 @@ class TestUnboundMethodValue(TestNameCheckVisitorBase):
             assert_is_value(
                 PropertyObject(oid).non_async_method,
                 UnboundMethodValue(
-                    "non_async_method", Composite(TypedValue(PropertyObject))
+                    "non_async_method",
+                    Composite(TypedValue(PropertyObject, exact=True)),
                 ),
             )
             assert_is_value(
                 PropertyObject(oid).decorated_method,
                 UnboundMethodValue(
-                    "decorated_method", Composite(TypedValue(PropertyObject))
+                    "decorated_method",
+                    Composite(TypedValue(PropertyObject, exact=True)),
                 ),
             )
             assert_is_value(
                 PropertyObject(1).decorated_method,
                 UnboundMethodValue(
-                    "decorated_method", Composite(TypedValue(PropertyObject))
+                    "decorated_method",
+                    Composite(TypedValue(PropertyObject, exact=True)),
                 ),
             )
             assert_is_value(
                 PropertyObject(1).non_async_method,
                 UnboundMethodValue(
-                    "non_async_method", Composite(TypedValue(PropertyObject))
+                    "non_async_method",
+                    Composite(TypedValue(PropertyObject, exact=True)),
                 ),
             )
             assert_is_value(
@@ -4807,6 +4833,8 @@ class TestAnnAssign(TestNameCheckVisitorBase):
 
         from typing_extensions import assert_type
 
+        from pycroscope.extensions import Exact
+
         T = TypeVar("T")
 
         class Node(Generic[T]):
@@ -4818,8 +4846,8 @@ class TestAnnAssign(TestNameCheckVisitorBase):
 
         n1 = Node[int]()
         n2 = Node[str]()
-        assert_type(n1, Node[int])
-        assert_type(n2, Node[str])
+        assert_type(n1, Exact[Node[int]])
+        assert_type(n2, Exact[Node[str]])
         assert_type(Node[int](0).label, int)
 
         Node[int](0)
