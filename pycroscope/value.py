@@ -1845,6 +1845,24 @@ class KnownValue(Value):
     def get_type_value(self, ctx: CanAssignContext) -> Value:
         return KnownValue(type(self.val))
 
+    def equality_literal(self, typ: ClassKey) -> "KnownValue | None":
+        """Express a numeric literal in the exact runtime class it must equal."""
+        if not _is_builtin_number(typ):
+            return self
+        number = self.val
+        if not _is_builtin_number(type(number)):
+            return self
+        # A real number can only equal a complex number with no imaginary part.
+        source = (
+            number.real if type(number) is complex and typ is not complex else number
+        )
+        try:
+            candidate = typ(source)
+        except (OverflowError, ValueError):
+            return None
+        # Conversion may round large integers, truncate fractions or coerce to bool.
+        return KnownValue(candidate) if candidate == number else None
+
     def can_overlap(
         self, other: Value, ctx: CanAssignContext, mode: OverlapMode
     ) -> CanAssignError | None:
@@ -1864,7 +1882,13 @@ class KnownValue(Value):
                     return None
                 return CanAssignError(f"{self} and {other} cannot overlap")
             elif mode is OverlapMode.EQ:
-                # For EQ mode we're more permissive and allow overlapping types
+                # Allow overlapping types, but don't lose the fact that a
+                # literal may be impossible to represent in the other class.
+                if (
+                    self.equality_literal(type(other.val)) is None
+                    or other.equality_literal(type(self.val)) is None
+                ):
+                    return CanAssignError(f"{self} and {other} cannot overlap")
                 return TypedValue(type(self.val)).can_overlap(
                     TypedValue(type(other.val)), ctx, mode
                 )
@@ -2113,6 +2137,10 @@ def _bind_runtime_descriptor_for_secondary_attribute(
         return None
 
 
+def _is_builtin_number(typ: object) -> TypeGuard[type]:
+    return typ is bool or typ is int or typ is float or typ is complex
+
+
 @dataclass(unsafe_hash=True)
 class TypedValue(Value):
     """Value for which we know the type. This is equivalent to simple type
@@ -2226,6 +2254,8 @@ class TypedValue(Value):
                 if self_tobj.is_instance(other.val):
                     return None
                 return CanAssignError(f"{self} and {other} cannot overlap")
+            if self.exact and other.equality_literal(self.typ) is None:
+                return CanAssignError(f"{self} and {other} cannot overlap")
             return self.can_overlap(TypedValue(type(other.val)), ctx, mode)
         elif isinstance(other, TypedValue):
             left_errors = self_tobj.can_assign(self, other, ctx)
@@ -2238,8 +2268,8 @@ class TypedValue(Value):
             if _final_protocol_overlap(self, other, ctx):
                 return None
             if mode in (OverlapMode.EQ, OverlapMode.MATCH):
-                if self_tobj.overrides_eq(self, ctx) or other_tobj.overrides_eq(
-                    other, ctx
+                if self_tobj.can_equal(self, other, ctx) or other_tobj.can_equal(
+                    other, self, ctx
                 ):
                     return None
             return CanAssignError(

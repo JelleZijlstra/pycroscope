@@ -31,6 +31,7 @@ from .value import (
     KnownValue,
     MultiValuedValue,
     NotValue,
+    OverlapMode,
     Predicate,
     PredicateValue,
     SequenceValue,
@@ -132,10 +133,26 @@ class EqualsPredicate:
                     return None
         elif positive:
             known_self = KnownValue(self.pattern_val)
+            if (
+                not self.use_is
+                and isinstance(inner_value, TypedValue)
+                and inner_value.exact
+            ):
+                literal = known_self.equality_literal(inner_value.typ)
+                if literal is None:
+                    return None
+                known_self = literal
             if value.is_assignable(known_self, self.ctx):
                 return known_self
-            else:
-                return None
+            if (
+                not self.use_is
+                and isinstance(inner_value, TypedValue)
+                and inner_value.can_overlap(known_self, self.ctx, OverlapMode.EQ)
+                is None
+            ):
+                # Cross-class equality doesn't change the subject's runtime class.
+                return value
+            return None
         else:
             pattern_type = type(self.pattern_val)
             if pattern_type is bool:
@@ -182,9 +199,10 @@ class InPredicate:
                     return None
         elif positive:
             acceptable_values = [
-                KnownValue(pattern_val)
+                match
                 for pattern_val in self.pattern_vals
-                if value.is_assignable(KnownValue(pattern_val), self.ctx)
+                if (match := EqualsPredicate(pattern_val, self.ctx)(value, True))
+                is not None
             ]
             if acceptable_values:
                 return unite_values(*acceptable_values)

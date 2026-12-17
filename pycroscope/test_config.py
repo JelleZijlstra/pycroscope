@@ -150,5 +150,15 @@ def known_attribute_hook(obj: object, attr: str) -> Optional[value.Value]:
     return None
 
 
+class Token:
+    def __eq__(self, other: object) -> bool:
+        return other == "token"
+
+
+@used
+def equality_types(typ: type) -> tuple[type, ...] | None:
+    return (str,) if typ is Token else None
+
+
 CONFIG_PATH = Path(__file__).parent / "test.toml"
 TEST_OPTIONS = Options.from_option_list(config_file_path=CONFIG_PATH)
