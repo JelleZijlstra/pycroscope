@@ -1655,6 +1655,32 @@ class TestAttributes(TestNameCheckVisitorBase):
 
 
 class TestHasAttr(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_hasattr_protocol(self):
+        from typing import Any, Protocol
+
+        from typing_extensions import assert_type
+
+        class Readable(Protocol):
+            @property
+            def name(self) -> object: ...
+
+        class Writable(Protocol):
+            name: Any
+
+        def read(obj: Readable) -> None: ...
+        def write(obj: Writable) -> None: ...
+
+        def check(obj: object) -> None:
+            read(obj)  # E: incompatible_argument
+            if hasattr(obj, "name"):
+                read(obj)
+                write(obj)  # E: incompatible_argument
+                assert_type(obj.name, Any)
+            read(obj)  # E: incompatible_argument
+            if hasattr(obj, "self"):
+                assert_type(obj.self, Any)
+
     @assert_passes()
     def test_hasattr(self):
         from typing import Any

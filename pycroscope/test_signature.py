@@ -940,7 +940,7 @@ class TestCalls(TestNameCheckVisitorBase):
         def mistyped_args():
             hasattr(True, False)  # E: incompatible_argument
 
-        # The AddPredicate gets stripped.
+        # The result carries the narrowing constraint.
         inferred = AnnotatedValue(TypedValue(bool), [cast(Any, ANY)])
 
         def only_on_class(o: object):

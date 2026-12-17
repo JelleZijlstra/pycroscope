@@ -31,7 +31,7 @@ from .error_code import Error, ErrorCode
 from .extensions import assert_type, reveal_locals, reveal_type
 from .format_strings import parse_format_string
 from .maybe_asynq import qcore
-from .predicates import HasAttr, MaxLen, MinLen
+from .predicates import MaxLen, MinLen
 from .regex_check import check_regex_in_value
 from .relations import (
     Relation,
@@ -81,7 +81,6 @@ from .type_object import AttributePolicy
 from .value import (
     NO_RETURN_VALUE,
     UNINITIALIZED_VALUE,
-    AddPredicateExtension,
     AnnotatedValue,
     AnySource,
     AnyValue,
@@ -906,9 +905,15 @@ def _hasattr_impl(ctx: CallContext) -> Value:
         return_value = KnownValue(True)
     else:
         return_value = TypedValue(bool)
-    pred = HasAttr(name.val, AnyValue(AnySource.inference))
-    metadata = [AddPredicateExtension("obj", pred)]
-    return AnnotatedValue(return_value, metadata)
+    varname = ctx.varname_for_arg("obj")
+    if varname is None:
+        return return_value
+    protocol = ctx.visitor.checker.make_anonymous_protocol(
+        **{name.val: AnyValue(AnySource.inference)}
+    )
+    return annotate_with_constraint(
+        return_value, Constraint(varname, ConstraintType.intersect_with, True, protocol)
+    )
 
 
 def _setattr_impl(ctx: CallContext) -> Value:

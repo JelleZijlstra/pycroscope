@@ -11,6 +11,12 @@ On Python 3.14 and later, pycroscope infers `string.templatelib.Template` for
 template strings such as `t"Hi {name}"`. It checks expressions in interpolations
 and format specifications, including both `value` and `width` in `t"{value:{width}}"`.
 
+After a successful `hasattr(obj, "name")` check, pycroscope intersects the
+original type of `obj` with an anonymous protocol that exposes a readable
+`name` attribute of type `Any`. This lets you pass `obj` to a function that
+expects a protocol with a read-only `name` property. The check alone does
+not establish that the attribute is writable.
+
 ## Extensions
 
 In addition to the standard Python type system, pycroscope supports a number of non-standard extensions:

@@ -67,7 +67,6 @@ from .type_evaluation import (
 from .typevar import resolve_bounds_map
 from .value import (
     NO_RETURN_VALUE,
-    AddPredicateExtension,
     AnnotatedValue,
     AnySource,
     AnyValue,
@@ -1124,19 +1123,6 @@ class Signature:
                         guard.guarded_type,
                     )
                     constraints.append(constraint)
-
-            return_value, ape = unannotate_value(return_value, AddPredicateExtension)
-            for guard in ape:
-                if guard.varname in composites:
-                    composite = composites[guard.varname]
-                    if composite.varname is not None:
-                        constraint = Constraint(
-                            composite.varname,
-                            ConstraintType.intersect_with,
-                            True,
-                            PredicateValue(guard.predicate),
-                        )
-                        constraints.append(constraint)
 
             return_value, nrg = unannotate_value(return_value, NoReturnGuardExtension)
             extra_nru = []

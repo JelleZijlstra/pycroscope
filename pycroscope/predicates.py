@@ -12,18 +12,14 @@ from math import comb
 
 from typing_extensions import assert_never
 
-from pycroscope.value import TypeVarMap
-
 from .boolability import Boolability, get_boolability
-from .relations import Relation, has_relation, intersect_values, is_subtype
+from .relations import Relation
 from .safe import safe_issubclass
 from .value import (
     NO_RETURN_VALUE,
-    UNINITIALIZED_VALUE,
     AnySource,
     AnyValue,
     CanAssignContext,
-    CanAssignError,
     DictIncompleteValue,
     GenericValue,
     GradualType,
@@ -207,103 +203,6 @@ class InPredicate:
                         ]
                     )
         return value
-
-
-@dataclass(frozen=True)
-class HasAttr(Predicate):
-    attr: str
-    value: Value
-
-    def substitute_typevars(self, typevars: TypeVarMap) -> Predicate:
-        return HasAttr(self.attr, self.value.substitute_typevars(typevars))
-
-    def walk_values(self) -> Iterable[Value]:
-        yield from self.value.walk_values()
-
-    def __str__(self) -> str:
-        return f"x.{self.attr}: {self.value}"
-
-    def has_relation_simple_type(
-        self, other: SimpleType, relation: Relation, ctx: CanAssignContext
-    ) -> bool:
-        match other:
-            case AnyValue():
-                if relation is Relation.SUBTYPE:
-                    return False
-                else:
-                    return True
-            case TypeFormValue():
-                return False
-            case PredicateValue():
-                if (
-                    isinstance(other.predicate, HasAttr)
-                    and self.attr == other.predicate.attr
-                ):
-                    can_assign = has_relation(
-                        self.value, other.predicate.value, relation, ctx
-                    )
-                    return not isinstance(can_assign, CanAssignError)
-                else:
-                    return False
-            case _:
-                attr_value = ctx.get_attribute_from_value(other, self.attr)
-                if attr_value is UNINITIALIZED_VALUE:
-                    return False
-                can_assign = has_relation(self.value, attr_value, relation, ctx)
-                return not isinstance(can_assign, CanAssignError)
-
-    def intersect_with_simple_type(
-        self, other: SimpleType, ctx: CanAssignContext
-    ) -> Value | None:
-        match other:
-            case AnyValue() | TypeFormValue():
-                return None
-            case PredicateValue():
-                if (
-                    isinstance(other.predicate, HasAttr)
-                    and self.attr == other.predicate.attr
-                ):
-                    intersected_value = intersect_values(
-                        self.value, other.predicate.value, ctx
-                    )
-                    if intersected_value is NO_RETURN_VALUE:
-                        return NO_RETURN_VALUE
-                    else:
-                        return PredicateValue(HasAttr(self.attr, intersected_value))
-                else:
-                    return None
-            case (
-                SyntheticClassObjectValue()
-                | SyntheticModuleValue()
-                | KnownValue()
-                | UnboundMethodValue()
-            ):
-                return self._intersect_with_value(other, ctx, is_final=True)
-            case TypedValue():
-                tobj = ctx.make_type_object(other.typ)
-                return self._intersect_with_value(other, ctx, is_final=tobj.is_final())
-            case SubclassValue():
-                return self._intersect_with_value(other, ctx, is_final=False)
-            case NotValue():
-                return None
-            case _:
-                assert_never(other)
-
-    def _intersect_with_value(
-        self, other: Value, ctx: CanAssignContext, *, is_final: bool
-    ) -> Value | None:
-        attr_value = ctx.get_attribute_from_value(other, self.attr)
-        if attr_value is UNINITIALIZED_VALUE:
-            return NO_RETURN_VALUE if is_final else None
-        intersected_value = intersect_values(self.value, attr_value, ctx)
-        if intersected_value is NO_RETURN_VALUE:
-            return NO_RETURN_VALUE
-        elif is_subtype(attr_value, self.value, ctx):
-            # e.g. if we have HasAttr("x", object) intersecting with something with x: int,
-            # we can drop the HasAttr
-            return other
-        else:
-            return None
 
 
 @dataclass(frozen=True)
