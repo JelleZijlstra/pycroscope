@@ -26,6 +26,7 @@ from .options import Options, PyObjectSequenceOption
 from .relations import Relation, get_tv_map, has_relation
 from .safe import is_deprecated_decorator, is_instance_of_typing_name, is_typing_name
 from .signature import (
+    OverloadedSignature,
     ParameterKind,
     Signature,
     SigParameter,
@@ -838,8 +839,18 @@ def compute_value_of_function(
             and unapplied == KnownValue(asynq.asynq)
             and isinstance(val, CallableValue)
         ):
-            sig = replace(val.signature, is_asynq=True)
-            val = CallableValue(sig, val.typ)
+            if isinstance(val.signature, OverloadedSignature):
+                val = CallableValue(
+                    OverloadedSignature(
+                        [
+                            replace(variant, is_asynq=True)
+                            for variant in val.signature.signatures
+                        ]
+                    ),
+                    val.typ,
+                )
+            else:
+                val = CallableValue(replace(val.signature, is_asynq=True), val.typ)
             continue
         allow_call = isinstance(
             unapplied, KnownValue

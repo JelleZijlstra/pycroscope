@@ -4327,8 +4327,61 @@ def _dataclass_replace_impl(ctx: CallContext) -> Value:
             ]
             if members and len(members) != len(result.vals):
                 result = intersect_multi(members, ctx.visitor)
+        if isinstance(result, TypedValue):
+            _check_dataclass_replace(ctx, result)
         results.append(result)
     return unite_values(*results)
+
+
+def _check_dataclass_replace(ctx: CallContext, instance: TypedValue) -> None:
+    tobj = instance.get_type_object(ctx.visitor)
+    if not tobj.is_dataclass():
+        return
+
+    changes = ctx.vars["changes"]
+    pairs = kv_pairs_from_mapping(changes, ctx.visitor)
+    if isinstance(pairs, CanAssignError):
+        return
+    supplied = _get_known_kwargs_entries(changes)
+    dynamic = any(pair.is_many for pair in pairs)
+    # replace() forwards all init fields to the runtime constructor. Put the
+    # old values first so that explicit changes override them, including when
+    # the changes come from unpacking a partially known mapping.
+    # Check the declared class's constructor even when a subclass is
+    # possible. Keep generic arguments without narrowing the return type.
+    constructor = instance.with_exact(True).class_object()
+    defaults = []
+    for record in tobj.get_dataclass_fields():
+        name = record.field_name
+        match = tobj.get_declared_symbol_with_owner(name, ctx.visitor)
+        if match is None or match[1].is_classvar:
+            continue
+        symbol = match[1]
+        if not record.field_info.init:
+            if name in supplied:
+                ctx.show_error(
+                    f"Cannot replace field {name!r} declared with init=False"
+                )
+                return
+            continue
+        if name in supplied and supplied[name][0]:
+            continue
+        if symbol.is_initvar and not record.field_info.has_default:
+            if not dynamic:
+                ctx.show_error(
+                    f"Missing required InitVar {name!r} in dataclasses.replace()"
+                )
+                return
+            continue
+        # InitVars are not instance attributes, but a default is available
+        # on the class and is forwarded even to a custom initializer.
+        receiver = constructor if symbol.is_initvar else instance
+        value = ctx.visitor.checker.get_attribute_from_value(receiver, name)
+        if value is not UNINITIALIZED_VALUE:
+            defaults.append(KVPair(KnownValue(name), value))
+
+    kwargs = DictIncompleteValue(dict, [*defaults, *pairs])
+    ctx.visitor.check_call(ctx.node, constructor, [], [(None, Composite(kwargs))])
 
 
 def _re_impl_with_pattern(ctx: CallContext) -> Value:

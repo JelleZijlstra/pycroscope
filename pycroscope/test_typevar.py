@@ -338,6 +338,23 @@ class TestTypeVar(TestNameCheckVisitorBase):
             ...
 
     @assert_passes(run_in_both_module_modes=True)
+    def test_generic_base_with_tuple_and_class(self):
+        from typing_extensions import Generic, TypeVar, assert_type
+
+        from pycroscope.extensions import Exact
+
+        T = TypeVar("T")
+
+        class Base(Generic[T]):
+            data: T
+
+        class Derived(Base[Exact[tuple[T, type[T]]]]):
+            pass
+
+        def check(d: Derived[str]) -> None:
+            assert_type(d.data, Exact[tuple[str, type[str]]])
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_nested_typevar_in_implicit_generic_base(self):
         from collections.abc import Sequence
         from typing import Generic, TypeVar
