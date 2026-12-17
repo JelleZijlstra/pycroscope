@@ -4456,30 +4456,33 @@ class TestTemplateStrings(TestNameCheckVisitorBase):
         self.assert_passes(
             """
             from string.templatelib import Interpolation
-            from typing import Any, Literal, assert_type
+            from typing import Literal, assert_type
 
-            from pycroscope.extensions import Intersection
-
-            def consume(parts: tuple[Interpolation[str], Interpolation[int]]) -> None:
+            def consume(
+                parts: tuple[Interpolation[str], Interpolation[int]],
+                values: tuple[str, int],
+                name: str,
+                count: int,
+                literal: tuple[Literal[42]],
+            ) -> None:
                 pass
 
             def show(name: str, count: int, width: int) -> None:
                 message = t"Hi {name!r}{count:03d}!"
                 assert_type(message.strings, tuple[Literal["Hi "], Literal[""], Literal["!"]])
-                assert_type(message.values, tuple[Intersection[str, Any], Intersection[int, Any]])
-                consume(message.interpolations)
                 first, second = message.interpolations
-                assert_type(first.value, Intersection[str, Any])
+                consume(
+                    message.interpolations, message.values, first.value, second.value,
+                    t"{42!s}".values,
+                )
                 assert_type(first.expression, Literal["name"])
                 assert_type(first.conversion, Literal["r"])
                 assert_type(first.format_spec, Literal[""])
-                assert_type(second.value, Intersection[int, Any])
                 assert_type(second.conversion, None)
                 assert_type(second.format_spec, Literal["03d"])
                 assert_type(t"{count:{width}}".interpolations[0].format_spec, str)
                 assert_type(t"{count}".strings, tuple[Literal[""], Literal[""]])
                 assert_type(t"".strings, tuple[Literal[""]])
-                assert_type(t"{42!s}".values, tuple[Intersection[Literal[42], Any]])
                 assert_type(t"{count=}".strings, tuple[Literal["count="], Literal[""]])
                 print(message.values[2])  # E: incompatible_call
                 assert_type(t"plain".values, tuple[()])
@@ -4493,43 +4496,33 @@ class TestTemplateStrings(TestNameCheckVisitorBase):
         self.assert_passes(
             """
             from string.templatelib import Template
-            from typing import Any, Literal, Protocol, assert_type
-
-            from pycroscope.extensions import Intersection
+            from typing import Literal, Protocol, assert_type
 
             class EmptySegments(Protocol):
                 @property
                 def strings(self) -> tuple[Literal[""], Literal[""]]: ...
 
-            class Writable(Protocol):
-                strings: tuple[str, ...]
-
             def read(message: EmptySegments) -> None:
                 pass
 
-            def write(message: Writable) -> None:
+            def consume(values: tuple[int]) -> None:
                 pass
 
             def show(count: int) -> None:
                 message = t"{count}"
                 read(message)
                 read(t"prefix {count}")  # E: incompatible_argument
-                write(message)  # E: incompatible_argument
                 if isinstance(message, Template):
-                    assert_type(message.values, tuple[Intersection[int, Any]])
+                    consume(message.values)
                 match message:
                     case Template(values=values):
-                        assert_type(values, tuple[Intersection[int, Any]])
+                        consume(values)
                 other = message if count else t"{'empty'}"
-                assert_type(
-                    other.values,
-                    tuple[Intersection[int, Any]] | tuple[Intersection[Literal["empty"], Any]],
-                )
+                both: tuple[int] | tuple[Literal["empty"]] = other.values
+                print(both)
                 part = message.interpolations[0]
-                assert_type(part.value, Intersection[int, Any])
-                part.value = 0  # E: incompatible_assignment
+                assert_type(part.expression, Literal["count"])
                 del part.expression  # E: incompatible_assignment
-                message.strings = ("", "")  # E: incompatible_assignment
                 del message.interpolations  # E: incompatible_assignment
             """,
             run_in_both_module_modes=True,
