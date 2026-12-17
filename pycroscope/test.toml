@@ -1,4 +1,5 @@
 [tool.pycroscope]
+known_equality_types = ["pycroscope.test_config.equality_types"]
 #classes_checked_for_asynq = ["pycroscope.tests.CheckedForAsynq"]
 methods_not_checked_for_asynq = ["not_checked"]
 variable_name_values = ["pycroscope.tests.uid_vnv", "pycroscope.tests.qid_vnv"]

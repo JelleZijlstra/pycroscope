@@ -5,6 +5,135 @@ from .test_node_visitor import assert_passes, skip_if_not_installed
 
 class TestUnsafeOverlap(TestNameCheckVisitorBase):
     @assert_passes(run_in_both_module_modes=True)
+    def test_builtin_equality_types(self):
+        from typing_extensions import Never, assert_type
+
+        from pycroscope.extensions import Exact
+
+        def check(
+            x: Exact[bytearray], view: memoryview, s: set[int], fs: frozenset[int]
+        ):
+            if x == b"a":
+                assert_type(x, Exact[bytearray])
+            if b"a" == x:
+                assert_type(x, Exact[bytearray])
+            if x in (b"a", b"b"):
+                assert_type(x, Exact[bytearray])
+            if x == "a":  # E: unsafe_comparison
+                assert_type(x, Never)
+            print(view == x, s == fs, fs == s)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_configured_equality_types(self):
+        from typing_extensions import Never, assert_type
+
+        from pycroscope.extensions import Exact
+        from pycroscope.test_config import Token
+
+        class SpecialToken(Token):
+            pass
+
+        def check(x: Exact[Token], s: str, child: SpecialToken):
+            print(child == s, s == child)
+            if x == "token":
+                assert_type(x, Exact[Token])
+            if "token" == x:
+                assert_type(x, Exact[Token])
+            if x in ("token", "other"):
+                assert_type(x, Exact[Token])
+            if x == 1:  # E: unsafe_comparison
+                assert_type(x, Never)
+            if x is s:  # E: unsafe_comparison
+                assert_type(x, Never)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_ordering_equality_fallback(self):
+        from decimal import Decimal
+
+        from typing_extensions import Never, assert_type
+
+        from pycroscope.extensions import Exact
+
+        class Ordered:
+            def __lt__(self, other: str) -> bool:
+                return False
+
+        class Broad:
+            def __lt__(self, other: object) -> bool:
+                return False
+
+        def check(x: Ordered, d: Exact[Decimal], broad: Broad):
+            print(broad == "a")  # E: unsafe_comparison
+            if x == "a":
+                assert_type(x, Ordered)
+            if "a" == x:
+                assert_type(x, Ordered)
+            if x == 1:  # E: unsafe_comparison
+                assert_type(x, Never)
+            if d == 1:
+                assert_type(d, Exact[Decimal])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_numeric_membership_in_bools(self):
+        from typing_extensions import assert_type
+
+        from pycroscope.extensions import Exact
+
+        def check(x: complex):
+            if x in (True, False):
+                if type(x) is float:
+                    assert_type(x, Exact[float])
+                if type(x) is complex:
+                    assert_type(x, Exact[complex])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_exact_numeric_equality(self):
+        from typing_extensions import Literal, Never, assert_type
+
+        from pycroscope.extensions import Exact
+        from pycroscope.value import KnownValue, assert_is_value
+
+        def floats(x: float):
+            if type(x) is float:
+                if x == 0:
+                    assert_is_value(x, KnownValue(0.0))
+                if 0 == x:
+                    assert_is_value(x, KnownValue(0.0))
+                if x in (0, 1):
+                    assert_is_value(x, KnownValue(0.0) | KnownValue(1.0))
+
+        def complex_numbers(z: Exact[complex], x: Exact[int]):
+            if z == 1:
+                assert_is_value(z, KnownValue(1 + 0j))
+            if x == 1j:  # E: unsafe_comparison
+                assert_type(x, Never)
+
+        def precision(x: Exact[float]):
+            if x == 9007199254740993:  # E: unsafe_comparison
+                assert_type(x, Never)
+
+        def integers(x: Exact[int], y: Exact[float]):
+            if x == True:  # noqa: E712
+                assert_type(x, Literal[1])
+            if True == x:  # noqa: E712
+                assert_type(x, Literal[1])
+            if x == 1.0:
+                assert_type(x, Literal[1])
+            if 1.0 == x:
+                assert_type(x, Literal[1])
+            if x in (False, 1.0, 1.5):
+                assert_type(x, Literal[0, 1])
+            if x == 1.5:  # E: unsafe_comparison
+                assert_type(x, Never)
+            if 1.5 == x:  # E: unsafe_comparison
+                assert_type(x, Never)
+            if x is True:  # E: unsafe_comparison
+                assert_type(x, Never)
+            print(x == y, y == x)
+            if x is y:  # E: unsafe_comparison
+                assert_type(x, Never)
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_no_unsafe_comparison_for_enum_identity_in_fallback_module(self):
         from enum import Enum
 

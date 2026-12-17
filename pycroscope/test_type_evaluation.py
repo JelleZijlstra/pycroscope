@@ -822,6 +822,8 @@ class TestValidation(TestNameCheckVisitorBase):
                 return  # E: bad_evaluator
             if is_of_type(b, int):  # E: bad_evaluator
                 return None
+            if is_of_type(a, int, exclude_any=1.0):  # E: bad_evaluator
+                return None
             if is_of_type(a, int, exclude_any=None):  # E: bad_evaluator
                 return None
             if is_of_type(a, int, exclude_any=bool(a)):  # E: bad_evaluator
