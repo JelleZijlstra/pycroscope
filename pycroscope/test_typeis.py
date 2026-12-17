@@ -497,9 +497,9 @@ class TestTypeIs(TestNameCheckVisitorBase):
 
     @assert_passes()
     def testAssignToTypeIsedVariable3(self):
-        from typing_extensions import Never, TypeIs, assert_type
+        from typing_extensions import TypeIs, assert_type
 
-        from pycroscope.extensions import Exact
+        from pycroscope.extensions import Intersection
 
         class A:
             pass
@@ -510,15 +510,15 @@ class TestTypeIs(TestNameCheckVisitorBase):
         def guard(a: object) -> TypeIs[B]:
             return False
 
-        def capybara() -> None:
-            a = A()
+        def capybara(first: A, second: B) -> None:
+            a = first
             if guard(a):
-                assert_type(a, Never)
-                a = B()
-                assert_type(a, Exact[B])
-                a = A()
-                assert_type(a, Exact[A])
-            assert_type(a, Exact[A])
+                assert_type(a, Intersection[A, B])
+                a = second
+                assert_type(a, B)
+                a = first
+                assert_type(a, A)
+            assert_type(a, A)
 
     @assert_passes()
     def testTypeIsNestedRestrictionAny(self):
