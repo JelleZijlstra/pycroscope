@@ -578,6 +578,10 @@ class Value:
                 errors.append(maybe_error)
             return CanAssignError("cannot overlap with union", errors)
         if isinstance(other, IntersectionValue):
+            # A refinement C & P is a subtype of C even if C alone
+            # does not satisfy the narrower members of P.
+            if pycroscope.relations.is_subtype(self, other, ctx):
+                return None
             errors = []
             for val in other.vals:
                 maybe_error = self.can_overlap(val, ctx, mode)
@@ -3286,6 +3290,8 @@ class IntersectionValue(Value):
     def can_overlap(
         self, other: Value, ctx: CanAssignContext, mode: OverlapMode
     ) -> CanAssignError | None:
+        if pycroscope.relations.is_subtype(other, self, ctx):
+            return None
         errors: list[CanAssignError] = []
         for val in self.vals:
             maybe_error = val.can_overlap(other, ctx, mode)
