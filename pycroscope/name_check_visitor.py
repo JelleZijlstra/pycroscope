@@ -12429,6 +12429,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 readonly_name = node.target.id
         is_current_class_dataclass = self._is_current_class_dataclass()
         dataclass_field_info: DataclassFieldInfo | None = None
+        default_factory_return: Value | None = None
         dataclass_converter_input_type: Value | None = None
         dataclass_field_name: str | None = None
         field_options = None
@@ -12628,12 +12629,18 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             if field_options is None:
                 dataclass_field_info = DataclassFieldInfo(
                     has_default=node.value is not None,
+                    default_value=initializer_value,
                     kw_only=self.current_dataclass_kw_only_active,
                 )
             else:
                 dataclass_field_info = DataclassFieldInfo(
                     has_default=field_options.default is not None
                     or field_options.default_factory is not None,
+                    default_value=(
+                        field_options.default
+                        if field_options.default is not None
+                        else default_factory_return
+                    ),
                     init=field_options.init if field_options.init is not None else True,
                     kw_only=(
                         field_options.kw_only

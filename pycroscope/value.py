@@ -4031,6 +4031,8 @@ class DataclassInfo:
 @dataclass(frozen=True)
 class DataclassFieldInfo:
     has_default: bool = False
+    # The stored value or inferred factory result, when known.
+    default_value: Value | None = None
     init: bool = True
     kw_only: bool = False
     alias: str | None = None
@@ -4039,6 +4041,11 @@ class DataclassFieldInfo:
     def substitute_typevars(self, typevars: TypeVarMap) -> "DataclassFieldInfo":
         return DataclassFieldInfo(
             has_default=self.has_default,
+            default_value=(
+                self.default_value.substitute_typevars(typevars)
+                if self.default_value is not None
+                else None
+            ),
             init=self.init,
             kw_only=self.kw_only,
             alias=self.alias,
@@ -4050,6 +4057,8 @@ class DataclassFieldInfo:
         )
 
     def walk_values(self) -> Iterable[Value]:
+        if self.default_value is not None:
+            yield from self.default_value.walk_values()
         if self.converter_input_type is not None:
             yield from self.converter_input_type.walk_values()
 

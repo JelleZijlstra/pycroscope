@@ -1457,23 +1457,23 @@ class TypeObject:
                     return True
         return False
 
-    def get_immutable_constructor_fields(self) -> set[str]:
-        """Fields that store their corresponding arguments without conversion."""
+    def get_immutable_constructor_fields(self) -> dict[str, Value | None]:
+        """Map fields that store arguments unchanged to their known defaults."""
         if self.is_direct_namedtuple():
-            return {field.name for field in self.get_namedtuple_fields()}
+            return {field.name: field.default for field in self.get_namedtuple_fields()}
         info = self.get_direct_dataclass_info()
         if info is None or not info.frozen or not info.has_generated_init:
-            return set()
+            return {}
         if (
             self.get_declared_symbol_with_owner("__post_init__", self._checker)
             is not None
         ):
-            return set()
+            return {}
         allocator = self.get_allocator()
         if allocator is None or allocator.owner.typ is not object:
-            return set()
+            return {}
 
-        names = set()
+        defaults = {}
         for field in self.get_dataclass_fields():
             if not field.field_info.init:
                 continue
@@ -1491,8 +1491,8 @@ class TypeObject:
                 and is_nonmethod_descriptor(local.initializer, self._checker)
             ):
                 continue
-            names.add(field.field_name)
-        return names
+            defaults[field.field_name] = field.field_info.default_value
+        return defaults
 
     def is_direct_frozen_dataclass(self) -> bool:
         if (dataclass_info := self.get_direct_dataclass_info()) is not None:
