@@ -2885,9 +2885,6 @@ def _simple_intersection(
             return left
         return Irreducible
 
-    # Narrowing a value to its own type should preserve its metadata.
-    if isinstance(left, AnnotatedValue) and left.value == right:
-        return left
     # If one is a subtype of the other, the narrower type prevails
     if is_subtype(left, right, ctx):
         return right
@@ -2966,16 +2963,12 @@ def _intersect_typed(
     if isinstance(left, TypedDictValue) and isinstance(right, TypedDictValue):
         return _intersect_typeddict(left, right, ctx)
 
-    # If either type is final, the intersection reduces to Never unless the final class
-    # is a subclass of the other class. In that case, we treat the intersection as irreducible.
-    # Note that we would have already reduced intersections where the *types* are subtypes;
-    # the irreducible case can happen in certain situations involving generics.
     left_tobj = left.get_type_object(ctx)
     right_tobj = right.get_type_object(ctx)
     if left_tobj.is_final() and not left_tobj.is_assignable_to_type(right_tobj.typ):
-        return NO_RETURN_VALUE
+        return _intersect_final(left, right, ctx)
     if right_tobj.is_final() and not right_tobj.is_assignable_to_type(left_tobj.typ):
-        return NO_RETURN_VALUE
+        return _intersect_final(right, left, ctx)
 
     # If both types are nominal and are real (non-synthetic) types, we can mirror CPython's logic
     # to check whether a child class can exist at runtime.
@@ -2991,6 +2984,31 @@ def _intersect_typed(
     # - Possibly some cases with attributes of incompatible types (possibly debatable)
     # - Cases involving compatible SequenceValues, DictIncompleteValue, and other concrete
     #   subclasses of TypedValue
+    return Irreducible
+
+
+def _intersect_final(
+    final: TypedValue, other: TypedValue, ctx: CanAssignContext
+) -> TypeOrIrreducible:
+    # A final class cannot acquire new members through subclassing, but a
+    # particular instance can have narrower fields than the class guarantees.
+    protocol = other.get_type_object(ctx)
+    if not protocol.is_protocol():
+        return NO_RETURN_VALUE
+    concrete = final.get_type_object(ctx)
+    if ctx.can_assume_compatibility(protocol, concrete):
+        return Irreducible
+    with ctx.assume_compatibility(protocol, concrete):
+        for name in protocol.get_protocol_members():
+            actual = ctx.get_attribute_from_value(final, name)
+            if actual is UNINITIALIZED_VALUE:
+                return NO_RETURN_VALUE
+            expected = ctx.get_attribute_from_value(other, name)
+            if (
+                expected is not UNINITIALIZED_VALUE
+                and intersect_values(actual, expected, ctx) is NO_RETURN_VALUE
+            ):
+                return NO_RETURN_VALUE
     return Irreducible
 
 
