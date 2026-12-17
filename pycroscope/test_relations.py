@@ -355,6 +355,37 @@ class TestRelations(TestNameCheckVisitorBase):
 
 class TestIntersections(TestNameCheckVisitorBase):
     @assert_passes(run_in_both_module_modes=True)
+    def test_declared_and_implicit_final_intersections(self):
+        from enum import Enum
+        from typing import Protocol
+
+        from typing_extensions import Never, assert_type, final
+
+        from pycroscope.extensions import Intersection
+
+        @final
+        class Closed:
+            pass
+
+        class Open(Enum):
+            pass
+
+        class Color(Open):
+            RED = 1
+
+        class HasLabel(Protocol):
+            label: str
+
+        def check(
+            closed: Intersection[Closed, HasLabel],
+            color: Intersection[HasLabel, Color],
+            extensible: Intersection[Open, HasLabel],
+        ) -> None:
+            assert_type(closed, Never)
+            assert_type(color, Never)
+            assert_type(extensible.label, str)
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_final_protocol_intersection(self):
         from typing import Literal, Protocol
 
