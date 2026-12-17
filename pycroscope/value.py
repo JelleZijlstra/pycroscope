@@ -4030,6 +4030,8 @@ class PropertyInfo:
     fget: "ClassSymbol | None"
     fset: "ClassSymbol | None" = None
     fdel: "ClassSymbol | None" = None
+    # Runtime getset descriptors do not expose which accessors exist.
+    is_getset_descriptor: bool = False
 
     def get_accessor(self, kind: PropertyAccessKind) -> "ClassSymbol | None":
         if kind is PropertyAccessKind.read:
@@ -4048,7 +4050,8 @@ class PropertyInfo:
         return replace(self, fdel=accessor)
 
     def substitute_typevars(self, typevars: TypeVarMap) -> "PropertyInfo":
-        return PropertyInfo(
+        return replace(
+            self,
             fget=(
                 self.fget.substitute_typevars(typevars)
                 if self.fget is not None

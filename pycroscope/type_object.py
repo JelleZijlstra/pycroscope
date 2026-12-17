@@ -2206,6 +2206,8 @@ def _merge_runtime_and_typeshed_property_info(
     if runtime_info is None:
         return typeshed_attribute.property_info
     if typeshed_attribute.property_info is not None:
+        if runtime_info.is_getset_descriptor:
+            return typeshed_attribute.property_info
         return PropertyInfo(
             fget=_merge_property_funcs(
                 runtime_info.fget, typeshed_attribute.property_info.fget

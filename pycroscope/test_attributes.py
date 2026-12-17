@@ -1784,6 +1784,28 @@ class TestSelfCheckRegressions(TestNameCheckVisitorBase):
 
 
 class TestAttributeWrites(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_getset_descriptor_accessors(self):
+        from typing_extensions import assert_type
+
+        class C:
+            pass
+
+        def check(number: int, instance: C) -> None:
+            assert_type(number.real, int)
+            number.real = 1  # E: incompatible_assignment
+            del number.real  # E: incompatible_assignment
+            instance.__class__ = C
+
+    @skip_before((3, 14))
+    @assert_passes(run_in_both_module_modes=True)
+    def test_template_values_read_only(self):
+        from string.templatelib import Template
+
+        def check(message: Template) -> None:
+            message.values = ()  # E: incompatible_assignment
+            del message.values  # E: incompatible_assignment
+
     @assert_passes()
     def test_unannotated_in_body(self):
         from typing_extensions import Literal, assert_type

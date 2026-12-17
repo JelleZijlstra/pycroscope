@@ -530,7 +530,10 @@ def _runtime_property_info(
 ) -> PropertyInfo | None:
     if isinstance(raw_value, types.GetSetDescriptorType):
         return PropertyInfo(
-            fget=UNKNOWN_SYMBOL, fset=UNKNOWN_SYMBOL, fdel=UNKNOWN_SYMBOL
+            fget=UNKNOWN_SYMBOL,
+            fset=UNKNOWN_SYMBOL,
+            fdel=UNKNOWN_SYMBOL,
+            is_getset_descriptor=True,
         )
     if not isinstance(raw_value, property):
         return None
