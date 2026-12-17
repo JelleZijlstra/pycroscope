@@ -293,7 +293,6 @@ from .value import (
     GenericBases,
     GenericValue,
     IntersectionValue,
-    KnownAttributeExtension,
     KnownValue,
     KnownValueWithTypeVars,
     KVPair,
@@ -9963,16 +9962,12 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     interpolations.append((False, part))
                     values.append((False, self.get_attribute_from_value(part, "value")))
                     strings.append("")
-            return AnnotatedValue(
-                TypedValue(Template),
-                [
-                    KnownAttributeExtension("strings", KnownValue(tuple(strings))),
-                    KnownAttributeExtension(
-                        "interpolations", SequenceValue(tuple, interpolations)
-                    ),
-                    KnownAttributeExtension("values", SequenceValue(tuple, values)),
-                ],
+            fields = self.checker.make_anonymous_protocol(
+                strings=KnownValue(tuple(strings)),
+                interpolations=SequenceValue(tuple, interpolations),
+                values=SequenceValue(tuple, values),
             )
+            return IntersectionValue((TypedValue(Template), fields))
 
         def visit_Interpolation(self, node: ast.Interpolation) -> Value:
             value = self.visit(node.value)
@@ -9982,15 +9977,13 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 else KnownValue("")
             )
             conversion = None if node.conversion == -1 else chr(node.conversion)
-            return AnnotatedValue(
-                GenericValue(Interpolation, [value]),
-                [
-                    KnownAttributeExtension("value", value),
-                    KnownAttributeExtension("expression", KnownValue(node.str)),
-                    KnownAttributeExtension("conversion", KnownValue(conversion)),
-                    KnownAttributeExtension("format_spec", spec),
-                ],
+            fields = self.checker.make_anonymous_protocol(
+                value=value,
+                expression=KnownValue(node.str),
+                conversion=KnownValue(conversion),
+                format_spec=spec,
             )
+            return IntersectionValue((GenericValue(Interpolation, [value]), fields))
 
     def visit_FormattedValue(self, node: ast.FormattedValue) -> Value:
         val = self.visit(node.value)
@@ -15402,6 +15395,8 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     results = present
             return unite_values(*results)
         elif isinstance(root_composite.value, IntersectionValue):
+            if (known := get_known_attribute(root_composite.value, attr)) is not None:
+                return known
             # If the value is an intersection, we need to get the attribute from each
             # of the intersection's values.
             results = []

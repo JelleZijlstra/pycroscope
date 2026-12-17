@@ -4433,10 +4433,14 @@ class TestTemplateStrings(TestNameCheckVisitorBase):
             from string.templatelib import Template
             from typing import assert_type
 
+            def consume(message: Template) -> None:
+                pass
+
             def greet(x: str, width: int) -> None:
-                assert_type(t"Hi {x}", Template)
-                assert_type(t"{x!r:>{width}}", Template)
-                assert_type(t"plain", Template)
+                consume(t"Hi {x}")
+                assert_type(t"Hi {x}", Template)  # E: inference_failure
+                consume(t"{x!r:>{width}}")
+                consume(t"plain")
                 print(t"{missing}")  # E: undefined_name
                 print(t"{x:{missing_width}}")  # E: undefined_name
             """,
@@ -4447,15 +4451,17 @@ class TestTemplateStrings(TestNameCheckVisitorBase):
     def test_template_contents(self):
         self.assert_passes(
             """
-            from string.templatelib import Interpolation, Template
+            from string.templatelib import Interpolation
             from typing import Literal, assert_type
+
+            def consume(parts: tuple[Interpolation[str], Interpolation[int]]) -> None:
+                pass
 
             def show(name: str, count: int, width: int) -> None:
                 message = t"Hi {name!r}{count:03d}!"
-                assert_type(message, Template)
                 assert_type(message.strings, tuple[Literal["Hi "], Literal[""], Literal["!"]])
                 assert_type(message.values, tuple[str, int])
-                assert_type(message.interpolations, tuple[Interpolation[str], Interpolation[int]])
+                consume(message.interpolations)
                 first, second = message.interpolations
                 assert_type(first.value, str)
                 assert_type(first.expression, Literal["name"])

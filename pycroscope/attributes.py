@@ -278,6 +278,8 @@ def _get_attribute_from_value(
                 *[result for result in results if isinstance(result, Value)]
             )
         case IntersectionValue(vals=vals):
+            if (known := get_known_attribute(root_value, ctx.attr)) is not None:
+                return known
             if not vals:
                 return AnyValue(AnySource.inference)
             candidates = [
@@ -329,12 +331,9 @@ def _get_attribute_from_value(
             runtime_value=TypedValue(types.GenericAlias),
         ):
             return _get_attribute_from_generic_alias(root, members, ctx)
-        case AnnotatedValue():
-            if (known := get_known_attribute(root_value, ctx.attr)) is not None:
-                return known
-            return _get_attribute_from_value(gradualize(root_value.value), ctx)
         case (
-            OverlappingValue()
+            AnnotatedValue()
+            | OverlappingValue()
             | TypeAliasValue()
             | ParamSpecArgsValue()
             | ParamSpecKwargsValue()

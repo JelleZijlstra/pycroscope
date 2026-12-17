@@ -84,6 +84,7 @@ from pycroscope.value import (
     default_value_for_type_param,
     flatten_values,
     freshen_typevars_for_inference,
+    get_known_attribute,
     get_type_params_by_typevar,
     gradualize,
     intersect_bounds_maps,
@@ -708,6 +709,16 @@ def _has_relation_impl(
                     f"{right} is not {relation.description} {left}", children=errors
                 )
             return intersect_bounds_maps(bounds_maps)
+        # A less precise arm must not make an immutable field writable.
+        if isinstance(left, TypedValue):
+            protocol = left.get_type_object(ctx)
+            for name in protocol.get_protocol_members():
+                if get_known_attribute(right, name) is not None:
+                    symbol = protocol.get_declared_symbol_from_mro(name, ctx)
+                    if symbol is not None and symbol.is_writable:
+                        return CanAssignError(
+                            f"Protocol requires writable attribute {name!r}"
+                        )
         # At least one member must be a subtype
         bounds_maps = []
         errors = []

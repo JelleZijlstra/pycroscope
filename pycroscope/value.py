@@ -471,6 +471,13 @@ class ClassOwner:
         return hash(self.identity)
 
 
+@dataclass(frozen=True)
+class AnonymousProtocol(ClassOwner):
+    """A structural type parameterized by the types of its read-only fields."""
+
+    fields: tuple[str, ...]
+
+
 def class_owner_from_qualname(
     module: str, qualname: str, *, identity: ast.AST | str | None = None
 ) -> ClassOwner:
@@ -2198,6 +2205,8 @@ class TypedValue(Value):
             right_errors = other_tobj.can_assign(other, self, ctx)
             if not isinstance(right_errors, CanAssignError):
                 return None
+            if _final_protocol_overlap(self, other, ctx):
+                return None
             if mode in (OverlapMode.EQ, OverlapMode.MATCH):
                 if self_tobj.overrides_eq(self, ctx) or other_tobj.overrides_eq(
                     other, ctx
@@ -2374,6 +2383,11 @@ class GenericValue(TypedValue):
         self.weak = weak
 
     def __str__(self) -> str:
+        if isinstance(self.typ, AnonymousProtocol):
+            fields = ", ".join(
+                f"{name}: {arg}" for name, arg in zip(self.typ.fields, self.args)
+            )
+            return f"Protocol[{{{fields}}}]"
         if self.typ is tuple:
             args = [*self.args, "..."]
         else:
@@ -3561,25 +3575,6 @@ class Extension:
 
 
 @dataclass(frozen=True)
-class KnownAttributeExtension(Extension):
-    """A more precise value for an immutable attribute of this instance."""
-
-    name: str
-    value: Value
-
-    def __str__(self) -> str:
-        return f"{self.name}={self.value}"
-
-    def substitute_typevars(self, typevars: TypeVarMap) -> "KnownAttributeExtension":
-        return KnownAttributeExtension(
-            self.name, self.value.substitute_typevars(typevars)
-        )
-
-    def walk_values(self) -> Iterable[Value]:
-        yield from self.value.walk_values()
-
-
-@dataclass(frozen=True)
 class SelfOwnerExtension(Extension):
     class_key: ClassKey
 
@@ -4457,7 +4452,7 @@ def unannotate_value(
 
 
 def get_known_attribute(value: Value, name: str) -> Value | None:
-    """Return an instance-specific immutable field, if known on every alternative."""
+    """Look up a read-only field supplied by an anonymous protocol."""
     if isinstance(value, MultiValuedValue) and value.vals:
         fields = []
         for member in value.vals:
@@ -4466,10 +4461,13 @@ def get_known_attribute(value: Value, name: str) -> Value | None:
                 return None
             fields.append(known)
         return unite_values(*fields)
-    if isinstance(value, AnnotatedValue):
-        for field in value.get_metadata_of_type(KnownAttributeExtension):
-            if field.name == name:
-                return field.value
+    if isinstance(value, IntersectionValue):
+        for member in value.vals:
+            if (known := get_known_attribute(member, name)) is not None:
+                return known
+    if isinstance(value, GenericValue) and isinstance(value.typ, AnonymousProtocol):
+        if name in value.typ.fields:
+            return value.args[value.typ.fields.index(name)]
     return None
 
 
@@ -5128,6 +5126,19 @@ def _deliteral(value: Value) -> Value:
     return value
 
 
+def _final_protocol_overlap(
+    left: TypedValue, right: TypedValue, ctx: CanAssignContext
+) -> bool:
+    lhs = left.get_type_object(ctx)
+    rhs = right.get_type_object(ctx)
+    if (lhs.is_final() and rhs.is_protocol()) or (rhs.is_final() and lhs.is_protocol()):
+        return (
+            pycroscope.relations.intersect_values(left, right, ctx)
+            is not NO_RETURN_VALUE
+        )
+    return False
+
+
 def is_overlapping(left: Value, right: Value, ctx: CanAssignContext) -> bool:
     # Fairly permissive checks for now; possibly this can be tightened up later.
     left = _deliteral(left)
@@ -5150,6 +5161,12 @@ def is_overlapping(left: Value, right: Value, ctx: CanAssignContext) -> bool:
     if isinstance(right, PredicateValue):
         inters = right.predicate.intersect_with(gradualize(left), ctx)
         return inters is not NO_RETURN_VALUE
+    if (
+        isinstance(left, TypedValue)
+        and isinstance(right, TypedValue)
+        and _final_protocol_overlap(left, right, ctx)
+    ):
+        return True
     return left.is_assignable(right, ctx) or right.is_assignable(left, ctx)
 
 
