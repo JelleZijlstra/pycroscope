@@ -991,3 +991,46 @@ class TestDataclassReplace(TestNameCheckVisitorBase):
         def check() -> None:
             replace(C(1), y=1)  # E: incompatible_call
             replace(D(1, "test"))
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_replacement_on_union(self):
+        from dataclasses import dataclass, replace
+
+        @dataclass
+        class Single:
+            name: str
+            enabled: bool
+
+        @dataclass(init=False)
+        class Group:
+            names: tuple[str, ...]
+
+            def __init__(self, items: list[str]) -> None:
+                self.names = tuple(items)
+
+        def change(value: Single | Group, new_name: object) -> None:
+            replace(value, enabled=True)  # E: incompatible_call
+            if isinstance(value, Single):
+                replace(value, enabled=True)
+                replace(value, name=new_name)  # E: incompatible_argument
+                if isinstance(new_name, str):
+                    replace(value, name=new_name)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_inherited_fields_with_custom_init(self):
+        from dataclasses import dataclass, replace
+
+        @dataclass
+        class Container:
+            size: int
+
+        @dataclass(init=False)
+        class Batch(Container):
+            items: list[int]
+
+            def __init__(self, items: list[int]) -> None:
+                super().__init__(len(items))
+                self.items = items
+
+        def update(batch: Batch, items: list[int]) -> None:
+            replace(batch, items=items)  # E: incompatible_call

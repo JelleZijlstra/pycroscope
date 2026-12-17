@@ -6129,14 +6129,6 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             if normalized is value.value:
                 return value
             return replace(value, value=normalized)
-        if isinstance(value, GenericValue):
-            normalized_args = tuple(
-                self._normalize_type_param_identities_in_value(arg, replacements)
-                for arg in value.args
-            )
-            if normalized_args == value.args:
-                return value
-            return GenericValue(value.typ, normalized_args, weak=value.weak)
         if isinstance(value, SequenceValue):
             normalized_members = tuple(
                 (
@@ -6149,7 +6141,17 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             )
             if normalized_members == value.members:
                 return value
-            return replace(value, members=normalized_members)
+            return SequenceValue(value.typ, normalized_members, exact=value.exact)
+        if isinstance(value, GenericValue):
+            normalized_args = tuple(
+                self._normalize_type_param_identities_in_value(arg, replacements)
+                for arg in value.args
+            )
+            if normalized_args == value.args:
+                return value
+            return GenericValue(
+                value.typ, normalized_args, weak=value.weak, exact=value.exact
+            )
         if isinstance(value, PartialValue):
             normalized_root = self._normalize_type_param_identities_in_value(
                 value.root, replacements
@@ -6179,7 +6181,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             )
             if normalized_typ is value.typ:
                 return value
-            return replace(value, typ=normalized_typ)
+            return SubclassValue.make(normalized_typ)
         if isinstance(value, MultiValuedValue):
             normalized_vals = tuple(
                 self._normalize_type_param_identities_in_value(subval, replacements)
