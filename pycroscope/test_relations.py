@@ -490,6 +490,79 @@ class TestIntersections(TestNameCheckVisitorBase):
             takes_p(Good())
             takes_p(Bad())  # E: incompatible_argument
 
+    @assert_passes(run_in_both_module_modes=True)
+    def test_tuple_intersections(self):
+        from typing import Any, Generic, Protocol, TypeVar
+
+        from typing_extensions import Never, assert_type
+
+        from pycroscope.extensions import Intersection
+
+        T = TypeVar("T")
+
+        class Box(Generic[T]):
+            value: T
+
+        class Container:
+            items: tuple[Box[Any], ...]
+
+        class Pair(Protocol):
+            @property
+            def items(self) -> tuple[Box[str], Box[int]]: ...
+
+        def check(
+            pair: Intersection[Container, Pair],
+            fixed: Intersection[tuple[int | str, bytes], tuple[str, bytes | float]],
+            reverse: Intersection[tuple[str, int], tuple[Any, ...]],
+            disjoint: Intersection[tuple[str, int], tuple[int, ...]],
+            lengths: Intersection[tuple[int], tuple[int, int]],
+            mixed: Intersection[tuple[int, ...], tuple[Any, int | str]],
+        ) -> None:
+            assert_type(
+                pair.items,
+                tuple[
+                    Intersection[Box[str], Box[Any]], Intersection[Box[int], Box[Any]]
+                ],
+            )
+            first, second = pair.items
+            assert_type(first.value, Intersection[str, Any])
+            assert_type(second.value, Intersection[int, Any])
+            assert_type(fixed, tuple[str, bytes])
+            assert_type(reverse, tuple[Intersection[str, Any], Intersection[int, Any]])
+            assert_type(disjoint, Never)
+            assert_type(lengths, Never)
+            assert_type(mixed, tuple[Intersection[int, Any], int])
+            assert_type(mixed[0], Intersection[int, Any])
+            assert_type(mixed[1], int)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_variadic_tuple_intersections(self):
+        from typing import Any
+
+        from typing_extensions import Never, Unpack, assert_type
+
+        from pycroscope.extensions import Intersection
+
+        Tail = tuple[Unpack[tuple[str, ...]], int]
+
+        def check(
+            empty: Intersection[Tail, tuple[int | bytes]],
+            one: Intersection[tuple[str | int, int | str], Tail],
+            many: Intersection[Tail, tuple[object, Any, int | str]],
+            short: Intersection[Tail, tuple[()]],
+            wrong_end: Intersection[tuple[str, str], Tail],
+            middle: Intersection[
+                tuple[bytes, Unpack[tuple[str, ...]], int],
+                tuple[object, str | int, object, int | str],
+            ],
+        ) -> None:
+            assert_type(empty, tuple[int])
+            assert_type(one, tuple[str, int])
+            assert_type(many, tuple[str, Intersection[str, Any], int])
+            assert_type(short, Never)
+            assert_type(wrong_end, Never)
+            assert_type(middle, tuple[bytes, str, str, int])
+
     @assert_passes()
     def test_typed_value_intersections(self):
         from typing_extensions import Never, assert_type, final

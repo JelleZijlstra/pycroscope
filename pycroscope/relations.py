@@ -2942,23 +2942,50 @@ def _intersect_simple_types(
     return _intersect_typed(left, right, ctx)
 
 
+def _intersect_fixed_tuple(
+    fixed: Sequence[Value], other: TypedValue, ctx: CanAssignContext
+) -> TypeOrIrreducible:
+    if isinstance(other, SequenceValue):
+        required = sum(not is_many for is_many, _ in other.members)
+        if required > len(fixed):
+            return NO_RETURN_VALUE
+        if len(other.members) - required > 1:
+            return Irreducible
+        elements: list[Value] = []
+        for is_many, member in other.members:
+            if not is_many:
+                elements.append(member)
+            elif isinstance(member, TypeVarTupleValue):
+                return Irreducible
+            else:
+                elements.extend([member] * (len(fixed) - required))
+        if len(elements) != len(fixed):
+            return NO_RETURN_VALUE
+    elif isinstance(other, GenericValue):
+        elements = [other.get_arg(0)] * len(fixed)
+    else:
+        return SequenceValue(tuple, [(False, member) for member in fixed])
+    members = []
+    for member, element in zip(fixed, elements):
+        result = intersect_values(member, element, ctx)
+        if result is NO_RETURN_VALUE:
+            return NO_RETURN_VALUE
+        members.append((False, result))
+    return SequenceValue(tuple, members)
+
+
 def _intersect_typed(
     left: TypedValue, right: TypedValue, ctx: CanAssignContext
 ) -> TypeOrIrreducible:
-    if (
-        isinstance(left, SequenceValue)
-        and left.typ is tuple
-        and isinstance(right, SequenceValue)
-        and right.typ is tuple
-    ):
-        left_members = left.get_member_sequence()
-        right_members = right.get_member_sequence()
-        if (
-            left_members is not None
-            and right_members is not None
-            and len(left_members) != len(right_members)
-        ):
-            return NO_RETURN_VALUE
+    if left.typ is tuple and right.typ is tuple:
+        if isinstance(left, SequenceValue):
+            fixed = left.get_member_sequence()
+            if fixed is not None:
+                return _intersect_fixed_tuple(fixed, right, ctx)
+        if isinstance(right, SequenceValue):
+            fixed = right.get_member_sequence()
+            if fixed is not None:
+                return _intersect_fixed_tuple(fixed, left, ctx)
 
     if isinstance(left, TypedDictValue) and isinstance(right, TypedDictValue):
         return _intersect_typeddict(left, right, ctx)
