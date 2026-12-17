@@ -2963,27 +2963,11 @@ def _intersect_fixed_tuple(
         return fixed
     members = []
     for (_, member), element in zip(fixed.members, elements):
-        result = _intersect_tuple_element(member, element, ctx)
+        result = intersect_values(member, element, ctx)
         if result is NO_RETURN_VALUE:
             return NO_RETURN_VALUE
         members.append((False, result))
     return SequenceValue(tuple, members)
-
-
-def _intersect_tuple_element(left: Value, right: Value, ctx: CanAssignContext) -> Value:
-    # Gradual element types in tuple annotations can be materialized at each
-    # position independently. Keep a known specialization of e.g. Box[Any].
-    for broad, specific in ((left, right), (right, left)):
-        if isinstance(broad, AnyValue):
-            return specific
-        if (
-            type(broad) is GenericValue
-            and broad.args
-            and all(isinstance(arg, AnyValue) for arg in broad.args)
-            and is_subtype(TypedValue(broad.typ), specific, ctx)
-        ):
-            return specific
-    return intersect_values(left, right, ctx)
 
 
 def _intersect_typed(

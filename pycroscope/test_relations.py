@@ -454,15 +454,22 @@ class TestIntersections(TestNameCheckVisitorBase):
             lengths: Intersection[tuple[int], tuple[int, int]],
             mixed: Intersection[tuple[int, ...], tuple[Any, int | str]],
         ) -> None:
-            assert_type(pair.items, tuple[Box[str], Box[int]])
+            assert_type(
+                pair.items,
+                tuple[
+                    Intersection[Box[str], Box[Any]], Intersection[Box[int], Box[Any]]
+                ],
+            )
             first, second = pair.items
-            assert_type(first.value, str)
-            assert_type(second.value, int)
+            assert_type(first.value, Intersection[str, Any])
+            assert_type(second.value, Intersection[int, Any])
             assert_type(fixed, tuple[str, bytes])
-            assert_type(reverse, tuple[str, int])
+            assert_type(reverse, tuple[Intersection[str, Any], Intersection[int, Any]])
             assert_type(disjoint, Never)
             assert_type(lengths, Never)
-            assert_type(mixed, tuple[int, int])
+            assert_type(mixed, tuple[Intersection[int, Any], int])
+            assert_type(mixed[0], Intersection[int, Any])
+            assert_type(mixed[1], int)
 
     @assert_passes()
     def test_typed_value_intersections(self):
