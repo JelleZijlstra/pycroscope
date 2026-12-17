@@ -806,6 +806,12 @@ class TypeObject:
                 records_by_name[record.field_name] = record
             return tuple(records_by_name[name] for name in ordered_names)
         if isinstance(self.typ, ClassOwner):
+            # An undecorated subclass inherits the first dataclass field map
+            # in its MRO, just like an ordinary class attribute.
+            for entry in self.get_mro():
+                base = entry.tobj
+                if base is not None and base is not self and base.is_dataclass():
+                    return base.get_dataclass_fields()
             return ()
         return type_object_builder.get_runtime_dataclass_fields(self.typ)
 

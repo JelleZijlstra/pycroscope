@@ -801,3 +801,178 @@ class TestDataclass(TestNameCheckVisitorBase):
             value: T
 
         assert_type(Data(1), Exact[Data[int]])
+
+
+class TestDataclassReplace(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_fields(self):
+        from dataclasses import dataclass, field, replace
+        from typing import ClassVar
+
+        from typing_extensions import assert_type, final
+
+        from pycroscope.extensions import Exact
+
+        @dataclass(frozen=True)
+        class Base:
+            x: int
+
+        @dataclass(frozen=True)
+        class Point(Base):
+            name: ClassVar[str] = "point"
+            y: int = field(kw_only=True)
+            total: int = field(init=False, default=0)
+
+        @final
+        @dataclass
+        class Final:
+            x: int
+
+        def check(point: Point, f: Final, x: int) -> None:
+            p = Point(1, y=2)
+            assert_type(replace(p), Exact[Point])
+            assert_type(replace(p, x=x).x, int)
+            replace(p, x="bad")  # E: incompatible_argument
+            replace(p, y="bad")  # E: incompatible_argument
+            replace(p, total=1)  # E: incompatible_call
+            replace(p, name="p")  # E: incompatible_call
+            replace(p, z=1)  # E: incompatible_call
+            replace(f, x="bad")  # E: incompatible_argument
+            assert_type(replace(point, z=1), Point)
+            if type(point) is Point:
+                replace(point, z=1)  # E: incompatible_call
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_initvar(self):
+        from dataclasses import InitVar, dataclass, replace
+
+        @dataclass
+        class C:
+            x: int
+            token: InitVar[str]
+            flag: InitVar[bool] = False
+
+        def check() -> None:
+            c = C(1, "a")
+            replace(c)  # E: incompatible_call
+            replace(c, token=1)  # E: incompatible_argument
+            replace(c, token="b")
+            replace(c, token="c", flag="bad")  # E: incompatible_argument
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_custom_init(self):
+        from dataclasses import dataclass, field, replace
+
+        @dataclass
+        class Custom:
+            x: int
+            hidden: int = field(init=False)
+
+            def __init__(self, x: int, *, scale: int, **kwargs: object) -> None:
+                self.x = x * scale
+                self.hidden = 1
+
+        def check() -> None:
+            c = Custom(1, scale=2)
+            replace(c, scale=3)
+            replace(c)  # E: incompatible_call
+            replace(c, scale="x")  # E: incompatible_argument
+            replace(c, scale=3, hidden=2)  # E: incompatible_call
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_generic(self):
+        from dataclasses import dataclass, replace
+
+        from typing_extensions import Generic, TypeVar, assert_type
+
+        from pycroscope.extensions import Exact
+
+        T = TypeVar("T")
+
+        @dataclass
+        class Box(Generic[T]):
+            value: T
+
+        def check(box: Exact[Box[int]]) -> None:
+            assert_type(replace(box, value=2), Exact[Box[int]])
+            replace(box, value="oops")  # E: incompatible_argument
+            replace(Box[str]("x"), value=1)  # E: incompatible_argument
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_kwargs(self):
+        from dataclasses import dataclass, replace
+
+        from typing_extensions import TypedDict
+
+        @dataclass
+        class C:
+            x: int
+
+        class Changes(TypedDict, total=False):
+            x: int
+
+        class Bad(TypedDict, total=False):
+            x: str
+
+        def check(good: Changes, bad: Bad, dynamic: dict[str, object]) -> None:
+            c = C(1)
+            replace(c, **good)
+            replace(c, **bad)  # E: incompatible_argument
+            replace(c, **{"x": "oops"})  # E: incompatible_argument
+            replace(c, **dynamic)
+            replace(c, x="oops", **dynamic)  # E: incompatible_argument
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_inherited_and_union(self):
+        from dataclasses import dataclass, replace
+
+        from typing_extensions import Generic, TypeVar
+
+        from pycroscope.extensions import Exact
+
+        T = TypeVar("T")
+
+        @dataclass
+        class Base(Generic[T]):
+            data: T
+
+        @dataclass
+        class Child(Base[int]):
+            extra: str
+
+        class Derived(Child):
+            pass
+
+        def check(
+            child: Exact[Child],
+            other: Exact[Derived],
+            either: Exact[Child] | Exact[Base[str]],
+        ) -> None:
+            replace(child, data=1)
+            replace(child, data="wrong")  # E: incompatible_argument
+            replace(other, extra="new")
+            replace(other, extra=42)  # E: incompatible_argument
+            replace(either, data=42)  # E: incompatible_argument
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_forwarded_fields(self):
+        from dataclasses import InitVar, dataclass, replace
+
+        @dataclass
+        class C:
+            x: int
+
+            def __init__(self, y: int) -> None:
+                self.x = y
+
+        @dataclass
+        class D:
+            x: int
+            token: InitVar[str] = "default"
+
+            def __init__(self, x: int, token: str) -> None:
+                self.x = x
+
+        def check() -> None:
+            replace(C(1), y=1)  # E: incompatible_call
+            replace(D(1, "test"))

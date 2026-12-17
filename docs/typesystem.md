@@ -24,6 +24,18 @@ Omitted fields keep their declared types. For frozen dataclasses, pycroscope
 requires a generated initializer and skips narrowing when a custom
 `__post_init__` could change the stored values.
 
+When pycroscope knows the runtime class of a dataclass instance, it checks
+`dataclasses.replace()` against that class's constructor. This applies to
+directly constructed instances, values narrowed by `type(x) is C`, and
+instances of final classes. For example, given a dataclass `Point` with
+integer fields `x` and `y`, `replace(Point(1, 2), x="bad")` is an error.
+The constructor receives the original `y` and the new `x`.
+
+A replacement must supply every `InitVar` without a default and cannot
+specify fields declared with `init=False`. For frozen dataclasses, the
+result keeps the declared field types because replacement can change the
+values inferred from the original constructor arguments.
+
 After a successful `hasattr(obj, "name")` check, pycroscope intersects the
 original type of `obj` with an anonymous protocol that exposes a readable
 `name` attribute of type `Any`. This lets you pass `obj` to a function that
