@@ -5,6 +5,24 @@ from .test_node_visitor import assert_passes, skip_if_not_installed
 
 class TestUnsafeOverlap(TestNameCheckVisitorBase):
     @assert_passes(run_in_both_module_modes=True)
+    def test_intersection_with_narrower_property(self):
+        from typing import Protocol
+
+        from pycroscope.extensions import Intersection
+
+        class Record:
+            value: object
+
+        class HasText(Protocol):
+            @property
+            def value(self) -> str: ...
+
+        def check(record: Record, text: Intersection[Record, HasText]) -> None:
+            print(record is text, text is record)
+            print(record == text, text == record)
+            print(text == 1)  # E: unsafe_comparison
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_builtin_equality_types(self):
         from typing_extensions import Never, assert_type
 
