@@ -6,6 +6,36 @@ from .test_node_visitor import assert_passes
 
 class TestDataclass(TestNameCheckVisitorBase):
     @assert_passes(run_in_both_module_modes=True)
+    def test_frozen_constructor_defaults(self):
+        from dataclasses import dataclass, field
+
+        from typing_extensions import Literal, assert_type
+
+        def make_data() -> bytes:
+            return b""
+
+        @dataclass(frozen=True)
+        class Base:
+            kind: str = "start"
+
+        @dataclass(frozen=True)
+        class Event(Base):
+            count: int = field(default=0, kw_only=True)
+            data: object = field(default_factory=make_data)
+            source: object = None
+
+        def check() -> None:
+            event = Event()
+            assert_type(event.kind, Literal["start"])
+            assert_type(event.count, Literal[0])
+            assert_type(event.data, bytes)
+            assert_type(event.source, None)
+            other = Event("stop", count=1, data="custom")
+            assert_type(other.kind, Literal["stop"])
+            assert_type(other.count, Literal[1])
+            assert_type(other.data, Literal["custom"])
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_frozen_constructor_field_types(self):
         from dataclasses import dataclass, field, replace
 
@@ -28,7 +58,7 @@ class TestDataclass(TestNameCheckVisitorBase):
             print(other is event, event is other, events == [event])
             assert_type(event.kind, Literal["start"])
             assert_type(event.data, bytes)
-            assert_type(event.count, int)
+            assert_type(event.count, Literal[0])
             assert_type(replace(event, kind="stop").kind, str)
             either = event if data else Event("pause", data=data)
             assert_type(replace(either, kind="stop").kind, str)
@@ -38,17 +68,19 @@ class TestDataclass(TestNameCheckVisitorBase):
     def test_frozen_fields_do_not_freeze_contents(self):
         from dataclasses import InitVar, dataclass
 
-        from typing_extensions import assert_type
+        from typing_extensions import Literal, assert_type
 
         @dataclass(frozen=True, slots=True)
         class Batch:
             items: list[int]
             source: InitVar[str]
+            label: str = "batch"
 
         def check() -> None:
             batch = Batch([1], "local")
             batch.items.append(2)
             assert_type(batch.items, list[int])
+            assert_type(batch.label, Literal["batch"])
             print(batch.source)  # E: undefined_attribute
 
     @assert_passes(run_in_both_module_modes=True)

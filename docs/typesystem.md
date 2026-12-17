@@ -20,9 +20,14 @@ unpacking the named tuple preserve the same field types.
 The result is an intersection of the original instance type and an anonymous
 protocol describing the narrower fields. It remains assignable to the class,
 although an exact `assert_type` check against the original type may fail.
-Omitted fields keep their declared types. For frozen dataclasses, pycroscope
-requires a generated initializer and skips narrowing when a custom
-`__post_init__` could change the stored values.
+
+When a field is omitted, pycroscope uses its known default or the inferred
+return type of its default factory. For example, if `count: int = 0` is
+omitted, its type narrows to `Literal[0]`. An optional key in `**kwargs`
+can supply a value or leave the default in place, so both types are possible.
+
+For frozen dataclasses, pycroscope requires a generated initializer and
+skips narrowing when a custom `__post_init__` could change the stored values.
 
 After a successful `hasattr(obj, "name")` check, pycroscope intersects the
 original type of `obj` with an anonymous protocol that exposes a readable

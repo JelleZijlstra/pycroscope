@@ -60,7 +60,7 @@ from .signature import (
 )
 from .stacked_scopes import Composite
 from .suggested_type import CallableTracker
-from .type_evaluation import KWARGS
+from .type_evaluation import DEFAULT, KWARGS
 from .type_object import (
     EXCLUDED_PROTOCOL_MEMBERS,
     AttributePolicy,
@@ -1300,11 +1300,9 @@ class Checker:
         signature: MaybeSignature,
         arguments: Sequence[Argument],
     ) -> Value:
-        if not arguments:
-            return result
         tobj = result.get_type_object(self)
-        names = tobj.get_immutable_constructor_fields()
-        if not names or tobj.get_metaclass_call() is not None:
+        defaults = tobj.get_immutable_constructor_fields()
+        if not defaults or tobj.get_metaclass_call() is not None:
             return result
         sig = as_concrete_signature(signature, self)
         if not isinstance(sig, Signature):
@@ -1318,15 +1316,35 @@ class Checker:
             return result
         fields = {}
         for name, (position, argument) in bound.items():
-            if name not in names or not isinstance(position, (int, str)):
+            if name not in defaults:
                 continue
-            value = argument.value
+            if position is DEFAULT:
+                value = defaults[name]
+                if value is None:
+                    continue
+            elif isinstance(position, (int, str)):
+                value = argument.value
+                # An optional unpacked argument can leave the default in place.
+                provided, _ = (
+                    actual.positionals[position]
+                    if isinstance(position, int)
+                    else actual.keywords[position]
+                )
+                if not provided:
+                    default = defaults[name]
+                    if default is None:
+                        continue
+                    value = value | default
+            else:
+                continue
             # Freezing a field does not freeze the contents of a mutable literal.
-            container = replace_known_sequence_value(value)
-            if (
-                isinstance(container, GenericValue)
+            if any(
+                isinstance(
+                    container := replace_known_sequence_value(item), GenericValue
+                )
                 and container.weak
                 and container.typ in (list, dict, set)
+                for item in flatten_values(value)
             ):
                 continue
             declared = self.get_attribute_from_value(result, name)

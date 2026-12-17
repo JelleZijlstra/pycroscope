@@ -40,10 +40,5 @@ generics_type_erasure
 namedtuples_define_class
 typeddicts_extra_items
 
-# Named tuple fields retain constructor argument types. The tests expect
-# Any instead of Any & int, and int instead of Literal[1] or Literal[2].
-namedtuples_define_functional
-namedtuples_usage
-
 # A fresh object() cannot satisfy TypeIs[int] or TypeIs[B].
 narrowing_typeis

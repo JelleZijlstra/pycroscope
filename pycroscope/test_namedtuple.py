@@ -11,6 +11,29 @@ from .test_node_visitor import assert_passes
 
 class TestNamedTuple(TestNameCheckVisitorBase):
     @assert_passes(run_in_both_module_modes=True)
+    def test_constructor_defaults(self):
+        from typing import NamedTuple
+
+        from typing_extensions import Literal, TypedDict, assert_type
+
+        class Point(NamedTuple):
+            x: int = 0
+            units: str = "meters"
+
+        class Options(TypedDict, total=False, closed=True):
+            units: Literal["feet"]
+
+        def check(options: Options) -> None:
+            point = Point()
+            assert_type(point.x, Literal[0])
+            assert_type(point[1], Literal["meters"])
+            x, units = Point(1)
+            assert_type(x, Literal[1])
+            assert_type(units, Literal["meters"])
+            assert_type(Point(units="feet").units, Literal["feet"])
+            assert_type(Point(**options).units, Literal["meters", "feet"])
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_constructor_field_types(self):
         from typing import NamedTuple
 
@@ -28,9 +51,9 @@ class TestNamedTuple(TestNameCheckVisitorBase):
             consume(event)
             assert_type(event.kind, Literal["start"])
             assert_type(event.data, bytes)
-            assert_type(event.number, int)
+            assert_type(event.number, Literal[0])
             assert_type(event[0], Literal["start"])
-            assert_type(event[1:], tuple[bytes, int])
+            assert_type(event[1:], tuple[bytes, Literal[0]])
             kind, payload, _ = event
             assert_type(kind, Literal["start"])
             assert_type(payload, bytes)
@@ -102,7 +125,7 @@ class TestNamedTuple(TestNameCheckVisitorBase):
 
         p = Point(1, 2)
         assert_type(p.x, Literal[1])
-        assert_type(p.units, str)
+        assert_type(p.units, Literal["meters"])
 
         class Property(NamedTuple, Generic[T]):
             name: str
@@ -127,7 +150,7 @@ class TestNamedTuple(TestNameCheckVisitorBase):
         typed_default: Exact[DefaultProperty[int]] = default_pr
         assert_type(typed_default, Exact[DefaultProperty[int]])
         assert_type(default_pr.value, Literal[3])
-        assert_type(default_pr.units, str)
+        assert_type(default_pr.units, Literal["meters"])
         DefaultProperty[int]("")  # E: incompatible_call
 
         class PointWithName(Point):
@@ -305,6 +328,8 @@ class TestNamedTuple(TestNameCheckVisitorBase):
 
         from typing_extensions import Literal, assert_type
 
+        from pycroscope.value import KnownValue, assert_is_value
+
         class Params(NamedTuple):
             x: int
             y: float = 0.0
@@ -313,7 +338,7 @@ class TestNamedTuple(TestNameCheckVisitorBase):
             params = Params(1)
             inspect.signature(Params)
             assert_type(params.x, Literal[1])
-            assert_type(params.y, float)
+            assert_is_value(params.y, KnownValue(0.0))
 
     @assert_passes(allow_import_failures=True)
     def test_except_local_namedtuple_signature_lookup_does_not_crash(self):
@@ -413,6 +438,8 @@ class TestNamedTuple(TestNameCheckVisitorBase):
             t = typ(1, 2)
             assert_type(t.foo, Intersection[Any, Literal[1]])
             assert_type(t.bar, Intersection[Any, Literal[2]])
+            with_default = collections.namedtuple("Pair", "foo bar", defaults=(2,))
+            assert_type(with_default(1).bar, Intersection[Any, Literal[2]])
             print(t.baz)  # E: undefined_attribute
             typ(1, 2, 3)  # E: incompatible_call
             typ(1)  # E: incompatible_call
