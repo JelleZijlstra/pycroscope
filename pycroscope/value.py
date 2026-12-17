@@ -2113,6 +2113,10 @@ def _bind_runtime_descriptor_for_secondary_attribute(
         return None
 
 
+def _is_builtin_number(typ: object) -> TypeGuard[type]:
+    return typ is bool or typ is int or typ is float or typ is complex
+
+
 @dataclass(unsafe_hash=True)
 class TypedValue(Value):
     """Value for which we know the type. This is equivalent to simple type
@@ -2192,6 +2196,26 @@ class TypedValue(Value):
             return self.can_assign_thrift_enum(other.value, ctx)
         return CanAssignError(f"Cannot assign {other} to Thrift enum {self}")
 
+    def equality_literal(self, other: KnownValue) -> KnownValue | None:
+        """Express a numeric literal in the exact runtime class it must equal."""
+        if not self.exact or not _is_builtin_number(self.typ):
+            return other
+        number = other.val
+        if not _is_builtin_number(type(number)):
+            return other
+        # A real number can only equal a complex number with no imaginary part.
+        source = (
+            number.real
+            if type(number) is complex and self.typ is not complex
+            else number
+        )
+        try:
+            candidate = self.typ(source)
+        except (OverflowError, ValueError):
+            return None
+        # Conversion may round large integers, truncate fractions or coerce to bool.
+        return KnownValue(candidate) if candidate == number else None
+
     def can_overlap(
         self, other: Value, ctx: CanAssignContext, mode: OverlapMode
     ) -> CanAssignError | None:
@@ -2226,8 +2250,16 @@ class TypedValue(Value):
                 if self_tobj.is_instance(other.val):
                     return None
                 return CanAssignError(f"{self} and {other} cannot overlap")
+            if self.equality_literal(other) is None:
+                return CanAssignError(f"{self} and {other} cannot overlap")
             return self.can_overlap(TypedValue(type(other.val)), ctx, mode)
         elif isinstance(other, TypedValue):
+            if (
+                (self.exact or other.exact)
+                and _is_builtin_number(self.typ)
+                and _is_builtin_number(other.typ)
+            ):
+                return None
             left_errors = self_tobj.can_assign(self, other, ctx)
             if not isinstance(left_errors, CanAssignError):
                 return None

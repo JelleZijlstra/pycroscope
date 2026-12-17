@@ -5,6 +5,53 @@ from .test_node_visitor import assert_passes, skip_if_not_installed
 
 class TestUnsafeOverlap(TestNameCheckVisitorBase):
     @assert_passes(run_in_both_module_modes=True)
+    def test_exact_numeric_equality(self):
+        from typing_extensions import Literal, Never, assert_type
+
+        from pycroscope.extensions import Exact
+        from pycroscope.value import KnownValue, assert_is_value
+
+        def floats(x: float):
+            if type(x) is float:
+                if x == 0:
+                    assert_is_value(x, KnownValue(0.0))
+                if 0 == x:
+                    assert_is_value(x, KnownValue(0.0))
+                if x in (0, 1):
+                    assert_is_value(x, KnownValue(0.0) | KnownValue(1.0))
+
+        def complex_numbers(z: Exact[complex], x: Exact[int]):
+            if z == 1:
+                assert_is_value(z, KnownValue(1 + 0j))
+            if x == 1j:  # E: unsafe_comparison
+                assert_type(x, Never)
+
+        def precision(x: Exact[float]):
+            if x == 9007199254740993:  # E: unsafe_comparison
+                assert_type(x, Never)
+
+        def integers(x: Exact[int], y: Exact[float]):
+            if x == True:  # noqa: E712
+                assert_type(x, Literal[1])
+            if True == x:  # noqa: E712
+                assert_type(x, Literal[1])
+            if x == 1.0:
+                assert_type(x, Literal[1])
+            if 1.0 == x:
+                assert_type(x, Literal[1])
+            if x in (False, 1.0, 1.5):
+                assert_type(x, Literal[0, 1])
+            if x == 1.5:  # E: unsafe_comparison
+                assert_type(x, Never)
+            if 1.5 == x:  # E: unsafe_comparison
+                assert_type(x, Never)
+            if x is True:  # E: unsafe_comparison
+                assert_type(x, Never)
+            print(x == y, y == x)
+            if x is y:  # E: unsafe_comparison
+                assert_type(x, Never)
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_no_unsafe_comparison_for_enum_identity_in_fallback_module(self):
         from enum import Enum
 

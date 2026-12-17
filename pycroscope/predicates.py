@@ -132,6 +132,11 @@ class EqualsPredicate:
                     return None
         elif positive:
             known_self = KnownValue(self.pattern_val)
+            if not self.use_is and isinstance(inner_value, TypedValue):
+                literal = inner_value.equality_literal(known_self)
+                if literal is None:
+                    return None
+                known_self = literal
             if value.is_assignable(known_self, self.ctx):
                 return known_self
             else:
@@ -182,9 +187,10 @@ class InPredicate:
                     return None
         elif positive:
             acceptable_values = [
-                KnownValue(pattern_val)
+                match
                 for pattern_val in self.pattern_vals
-                if value.is_assignable(KnownValue(pattern_val), self.ctx)
+                if (match := EqualsPredicate(pattern_val, self.ctx)(value, True))
+                is not None
             ]
             if acceptable_values:
                 return unite_values(*acceptable_values)
