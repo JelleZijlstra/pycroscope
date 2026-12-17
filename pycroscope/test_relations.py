@@ -395,6 +395,26 @@ class TestIntersections(TestNameCheckVisitorBase):
                 assert_type(y, Intersection[A, B])
                 assert_type(y.x, Intersection[int, Any])
 
+    @assert_passes(run_in_both_module_modes=True)
+    def test_intersection_final_member(self):
+        from typing import Final, Protocol
+
+        from pycroscope.extensions import Intersection
+
+        class Constant:
+            count: Final[int] = 1
+
+        class Writable(Protocol):
+            count: int
+
+        def modify(item: Writable) -> None:
+            item.count = 2
+
+        def check(item: Intersection[Constant, Writable]) -> None:
+            item.count = 2  # E: incompatible_assignment
+            del item.count  # E: incompatible_assignment
+            modify(item)  # E: incompatible_argument
+
     @assert_passes()
     def test_nested_annotation_only_attribute(self):
         from typing_extensions import assert_type
