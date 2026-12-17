@@ -838,7 +838,10 @@ class TestDataclassReplace(TestNameCheckVisitorBase):
             replace(p, name="p")  # E: incompatible_call
             replace(p, z=1)  # E: incompatible_call
             replace(f, x="bad")  # E: incompatible_argument
-            assert_type(replace(point, z=1), Point)
+            assert_type(replace(point, x=1), Point)
+            replace(point, x="bad")  # E: incompatible_argument
+            replace(point, z=1)  # E: incompatible_call
+            replace(point, total=1)  # E: incompatible_call
             if type(point) is Point:
                 replace(point, z=1)  # E: incompatible_call
 
@@ -852,7 +855,10 @@ class TestDataclassReplace(TestNameCheckVisitorBase):
             token: InitVar[str]
             flag: InitVar[bool] = False
 
-        def check() -> None:
+        def check(other: C) -> None:
+            replace(other)  # E: incompatible_call
+            replace(other, token=1)  # E: incompatible_argument
+            replace(other, token="a")
             c = C(1, "a")
             replace(c)  # E: incompatible_call
             replace(c, token=1)  # E: incompatible_argument
@@ -872,7 +878,10 @@ class TestDataclassReplace(TestNameCheckVisitorBase):
                 self.x = x * scale
                 self.hidden = 1
 
-        def check() -> None:
+        def check(other: Custom) -> None:
+            replace(other, scale=2)
+            replace(other)  # E: incompatible_call
+            replace(other, scale="x")  # E: incompatible_argument
             c = Custom(1, scale=2)
             replace(c, scale=3)
             replace(c)  # E: incompatible_call
@@ -893,7 +902,9 @@ class TestDataclassReplace(TestNameCheckVisitorBase):
         class Box(Generic[T]):
             value: T
 
-        def check(box: Exact[Box[int]]) -> None:
+        def check(box: Exact[Box[int]], other: Box[str]) -> None:
+            assert_type(replace(other, value="ok"), Box[str])
+            replace(other, value=2)  # E: incompatible_argument
             assert_type(replace(box, value=2), Exact[Box[int]])
             replace(box, value="oops")  # E: incompatible_argument
             replace(Box[str]("x"), value=1)  # E: incompatible_argument
@@ -944,10 +955,14 @@ class TestDataclassReplace(TestNameCheckVisitorBase):
             pass
 
         def check(
+            base: Base[int],
             child: Exact[Child],
             other: Exact[Derived],
             either: Exact[Child] | Exact[Base[str]],
         ) -> None:
+            replace(base, extra="new")  # E: incompatible_call
+            if isinstance(base, Child):
+                replace(base, extra="new")
             replace(child, data=1)
             replace(child, data="wrong")  # E: incompatible_argument
             replace(other, extra="new")

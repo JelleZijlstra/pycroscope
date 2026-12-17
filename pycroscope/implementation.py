@@ -4335,7 +4335,7 @@ def _dataclass_replace_impl(ctx: CallContext) -> Value:
 
 def _check_dataclass_replace(ctx: CallContext, instance: TypedValue) -> None:
     tobj = instance.get_type_object(ctx.visitor)
-    if not (instance.exact or tobj.is_final()) or not tobj.is_dataclass():
+    if not tobj.is_dataclass():
         return
 
     changes = ctx.vars["changes"]
@@ -4347,6 +4347,8 @@ def _check_dataclass_replace(ctx: CallContext, instance: TypedValue) -> None:
     # replace() forwards all init fields to the runtime constructor. Put the
     # old values first so that explicit changes override them, including when
     # the changes come from unpacking a partially known mapping.
+    # Check the declared class's constructor even when a subclass is
+    # possible. Keep generic arguments without narrowing the return type.
     constructor = instance.with_exact(True).class_object()
     defaults = []
     for record in tobj.get_dataclass_fields():
