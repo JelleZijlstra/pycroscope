@@ -84,7 +84,6 @@ from pycroscope.value import (
     default_value_for_type_param,
     flatten_values,
     freshen_typevars_for_inference,
-    get_known_attribute,
     get_type_params_by_typevar,
     gradualize,
     intersect_bounds_maps,
@@ -713,7 +712,7 @@ def _has_relation_impl(
         if isinstance(left, TypedValue):
             protocol = left.get_type_object(ctx)
             for name in protocol.get_protocol_members():
-                if get_known_attribute(right, name) is not None:
+                if intersection_has_final_member(right, name, ctx):
                     symbol = protocol.get_declared_symbol_from_mro(name, ctx)
                     if symbol is not None and symbol.is_writable:
                         return CanAssignError(
@@ -2580,6 +2579,26 @@ def _intersect_predicate(
     return gradualize(inters)
 
 
+def intersection_has_final_member(
+    value: Value, name: str, ctx: CanAssignContext
+) -> bool:
+    """A write through an intersection must respect final fields."""
+    if isinstance(value, MultiValuedValue):
+        return any(
+            intersection_has_final_member(member, name, ctx) for member in value.vals
+        )
+    if isinstance(value, IntersectionValue):
+        for member in value.vals:
+            typ = replace_fallback(member)
+            if isinstance(typ, TypedValue):
+                symbol = typ.get_type_object(ctx).get_declared_symbol_from_mro(
+                    name, ctx
+                )
+                if symbol is not None and symbol.is_final:
+                    return True
+    return False
+
+
 def intersect_multi(values: Sequence[Value], ctx: CanAssignContext) -> GradualType:
     """Intersect multiple values."""
     if not values:
@@ -2956,20 +2975,11 @@ def _intersect_simple_types(
 def _intersect_typed(
     left: TypedValue, right: TypedValue, ctx: CanAssignContext
 ) -> TypeOrIrreducible:
-    if (
-        isinstance(left, SequenceValue)
-        and left.typ is tuple
-        and isinstance(right, SequenceValue)
-        and right.typ is tuple
-    ):
-        left_members = left.get_member_sequence()
-        right_members = right.get_member_sequence()
-        if (
-            left_members is not None
-            and right_members is not None
-            and len(left_members) != len(right_members)
-        ):
-            return NO_RETURN_VALUE
+    if left.typ is tuple and right.typ is tuple:
+        if isinstance(left, SequenceValue) and left.get_member_sequence() is not None:
+            return _intersect_fixed_tuple(left, right, ctx)
+        if isinstance(right, SequenceValue) and right.get_member_sequence() is not None:
+            return _intersect_fixed_tuple(right, left, ctx)
 
     if isinstance(left, TypedDictValue) and isinstance(right, TypedDictValue):
         return _intersect_typeddict(left, right, ctx)
@@ -2996,6 +3006,50 @@ def _intersect_typed(
     # - Cases involving compatible SequenceValues, DictIncompleteValue, and other concrete
     #   subclasses of TypedValue
     return Irreducible
+
+
+def _intersect_fixed_tuple(
+    fixed: SequenceValue, other: TypedValue, ctx: CanAssignContext
+) -> TypeOrIrreducible:
+    if isinstance(other, SequenceValue):
+        elements = other.get_member_sequence()
+        if elements is not None:
+            if len(elements) != len(fixed.members):
+                return NO_RETURN_VALUE
+        elif len(other.members) == 1:
+            _, repeated = other.members[0]
+            if isinstance(repeated, TypeVarTupleValue):
+                return Irreducible
+            elements = [repeated] * len(fixed.members)
+        else:
+            return Irreducible
+    elif isinstance(other, GenericValue):
+        elements = [other.get_arg(0)] * len(fixed.members)
+    else:
+        return fixed
+    members = []
+    for (_, member), element in zip(fixed.members, elements):
+        result = _intersect_tuple_element(member, element, ctx)
+        if result is NO_RETURN_VALUE:
+            return NO_RETURN_VALUE
+        members.append((False, result))
+    return SequenceValue(tuple, members)
+
+
+def _intersect_tuple_element(left: Value, right: Value, ctx: CanAssignContext) -> Value:
+    # Gradual element types in tuple annotations can be materialized at each
+    # position independently. Keep a known specialization of e.g. Box[Any].
+    for broad, specific in ((left, right), (right, left)):
+        if isinstance(broad, AnyValue):
+            return specific
+        if (
+            type(broad) is GenericValue
+            and broad.args
+            and all(isinstance(arg, AnyValue) for arg in broad.args)
+            and is_subtype(TypedValue(broad.typ), specific, ctx)
+        ):
+            return specific
+    return intersect_values(left, right, ctx)
 
 
 def _intersect_final(

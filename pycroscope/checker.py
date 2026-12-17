@@ -777,7 +777,7 @@ class Checker:
                     name,
                     ClassSymbol(
                         annotation=TypeVarValue(param),
-                        qualifiers=frozenset({Qualifier.ReadOnly}),
+                        qualifiers=frozenset({Qualifier.Final}),
                         is_instance_only=True,
                     ),
                 )

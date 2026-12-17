@@ -62,7 +62,6 @@ from .value import (
     TypeVarValue,
     UnboundMethodValue,
     Value,
-    get_known_attribute,
     gradualize,
     replace_fallback,
     set_self,
@@ -278,8 +277,6 @@ def _get_attribute_from_value(
                 *[result for result in results if isinstance(result, Value)]
             )
         case IntersectionValue(vals=vals):
-            if (known := get_known_attribute(root_value, ctx.attr)) is not None:
-                return known
             if not vals:
                 return AnyValue(AnySource.inference)
             candidates = [

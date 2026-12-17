@@ -39,6 +39,7 @@ from .relations import (
     get_tv_map,
     has_relation,
     intersect_values,
+    intersection_has_final_member,
     is_assignable,
     is_assignable_with_reason,
     is_equivalent_with_reason,
@@ -127,7 +128,6 @@ from .value import (
     dump_value,
     flatten_values,
     get_attribute,
-    get_known_attribute,
     get_mro,
     kv_pairs_from_mapping,
     len_of_value,
@@ -887,9 +887,11 @@ def _record_attr_set(val: Value, name: str, ctx: CallContext) -> None:
 def _getattr_impl(ctx: CallContext) -> Value:
     name = ctx.vars["name"]
     if isinstance(name, KnownValue) and isinstance(name.val, str):
-        known = get_known_attribute(ctx.vars["object"], name.val)
-        if known is not None:
-            return known
+        obj = ctx.vars["object"]
+        if isinstance(obj, (IntersectionValue, MultiValuedValue)):
+            attr = ctx.visitor.checker.get_attribute_from_value(obj, name.val)
+            if attr is not UNINITIALIZED_VALUE:
+                return attr
     return ctx.inferred_return_value
 
 
@@ -898,7 +900,11 @@ def _hasattr_impl(ctx: CallContext) -> Value:
     name = ctx.vars["name"]
     if not isinstance(name, KnownValue) or not isinstance(name.val, str):
         return TypedValue(bool)
-    if get_known_attribute(obj, name.val) is not None:
+    if isinstance(obj, IntersectionValue) and any(
+        isinstance(member, TypedValue)
+        and member.get_type_object(ctx.visitor).has_attribute(name.val, ctx.visitor)
+        for member in obj.vals
+    ):
         return KnownValue(True)
     # interpret a hasattr check as a sign that the object (somehow) has the attribute
     _record_attr_set(obj, name.val, ctx)
@@ -931,7 +937,7 @@ def _setattr_or_delattr_impl(ctx: CallContext) -> Value:
     if (
         isinstance(name, KnownValue)
         and isinstance(name.val, str)
-        and get_known_attribute(obj, name.val) is not None
+        and intersection_has_final_member(obj, name.val, ctx.visitor)
     ):
         wording = "delete" if deleting else "assign to"
         ctx.show_error(

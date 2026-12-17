@@ -4451,26 +4451,6 @@ def unannotate_value(
     return origin, []
 
 
-def get_known_attribute(value: Value, name: str) -> Value | None:
-    """Look up a read-only field supplied by an anonymous protocol."""
-    if isinstance(value, MultiValuedValue) and value.vals:
-        fields = []
-        for member in value.vals:
-            known = get_known_attribute(member, name)
-            if known is None:
-                return None
-            fields.append(known)
-        return unite_values(*fields)
-    if isinstance(value, IntersectionValue):
-        for member in value.vals:
-            if (known := get_known_attribute(member, name)) is not None:
-                return known
-    if isinstance(value, GenericValue) and isinstance(value.typ, AnonymousProtocol):
-        if name in value.typ.fields:
-            return value.args[value.typ.fields.index(name)]
-    return None
-
-
 def unannotate(value: Value) -> Value:
     if isinstance(value, AnnotatedValue):
         return value.value

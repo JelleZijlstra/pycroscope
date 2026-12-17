@@ -355,6 +355,64 @@ class TestRelations(TestNameCheckVisitorBase):
 
 class TestIntersections(TestNameCheckVisitorBase):
     @assert_passes(run_in_both_module_modes=True)
+    def test_tuple_intersections(self):
+        from typing import Any, Generic, Protocol, TypeVar
+
+        from typing_extensions import Never, assert_type
+
+        from pycroscope.extensions import Intersection
+
+        T = TypeVar("T")
+
+        class Box(Generic[T]):
+            value: T
+
+        class Container:
+            items: tuple[Box[Any], ...]
+
+        class Pair(Protocol):
+            @property
+            def items(self) -> tuple[Box[str], Box[int]]: ...
+
+        def check(
+            pair: Intersection[Container, Pair],
+            fixed: Intersection[tuple[int | str, bytes], tuple[str, bytes | float]],
+            reverse: Intersection[tuple[str, int], tuple[Any, ...]],
+            disjoint: Intersection[tuple[str, int], tuple[int, ...]],
+        ) -> None:
+            assert_type(pair.items, tuple[Box[str], Box[int]])
+            first, second = pair.items
+            assert_type(first.value, str)
+            assert_type(second.value, int)
+            assert_type(fixed, tuple[str, bytes])
+            assert_type(reverse, tuple[str, int])
+            assert_type(disjoint, Never)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_intersection_final_member(self):
+        from typing import Final, Protocol
+
+        from typing_extensions import Literal, assert_type
+
+        from pycroscope.extensions import Intersection
+
+        class Constant:
+            count: Final[int] = 1
+
+        class Writable(Protocol):
+            count: int
+
+        def modify(item: Writable) -> None:
+            item.count = 2
+
+        def check(item: Intersection[Constant, Writable]) -> None:
+            assert_type(getattr(item, "count"), int)
+            assert_type(hasattr(item, "count"), Literal[True])
+            item.count = 2  # E: incompatible_assignment
+            setattr(item, "count", 2)  # E: incompatible_assignment
+            modify(item)  # E: incompatible_argument
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_final_protocol_intersection(self):
         from typing import Literal, Protocol
 

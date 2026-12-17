@@ -159,6 +159,7 @@ from .relations import (
     has_relation,
     intersect_multi,
     intersect_values,
+    intersection_has_final_member,
     is_equivalent,
     is_subtype,
 )
@@ -345,7 +346,6 @@ from .value import (
     class_owner_from_qualname,
     concrete_values_from_iterable,
     flatten_values,
-    get_known_attribute,
     get_self_param,
     get_type_alias_root,
     get_type_param_variance,
@@ -14870,7 +14870,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             and value.typevar_param.is_self
         ):
             value = TypedValue(self.current_class_key)
-        if get_known_attribute(value, node.attr) is not None:
+        if intersection_has_final_member(value, node.attr, self):
             wording = "delete" if is_deletion else "assign to"
             self._show_error_if_checking(
                 node,
@@ -15395,8 +15395,6 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     results = present
             return unite_values(*results)
         elif isinstance(root_composite.value, IntersectionValue):
-            if (known := get_known_attribute(root_composite.value, attr)) is not None:
-                return known
             # If the value is an intersection, we need to get the attribute from each
             # of the intersection's values.
             results = []
