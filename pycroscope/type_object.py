@@ -548,6 +548,7 @@ class TypeObject:
     _declared_type_params: tuple[TypeParam, ...] | None
     _computing_declared_type_params: bool
     _declared_type_params_explicit: bool
+    _declared_final: bool
     _is_final: bool | None
     _is_disjoint_base: bool | None
     _directly_disjoint_base: bool | None
@@ -580,6 +581,7 @@ class TypeObject:
         self._declared_type_params = None
         self._computing_declared_type_params = False
         self._declared_type_params_explicit = False
+        self._declared_final = False
         self._is_final = None
         self._is_disjoint_base = None
         self._directly_disjoint_base = None
@@ -690,6 +692,11 @@ class TypeObject:
     def _compute_is_final(self) -> bool:
         if isinstance(self.typ, ClassOwner):
             return self._checker.ts_finder.is_final(_typeshed_key(self.typ))
+        # Enums with members are implicitly final.
+        if safe_issubclass(self.typ, enum.Enum) and safe_getattr(
+            self.typ, "__members__", None
+        ):
+            return True
         return self._checker.ts_finder.is_final(
             _typeshed_key(self.typ)
         ) or safe_getattr(self.typ, "__final__", False)
@@ -1285,7 +1292,12 @@ class TypeObject:
             self._checker.make_type_object(base), substitutions
         )
 
+    def mark_final(self) -> None:
+        self._declared_final = True
+
     def is_final(self) -> bool:
+        if self._declared_final:
+            return True
         if self._is_final is None:
             self._is_final = self._compute_is_final()
         return self._is_final

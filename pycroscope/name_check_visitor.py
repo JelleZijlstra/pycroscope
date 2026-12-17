@@ -2019,7 +2019,6 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     scopes: StackedScopes
     state: VisitorState
     unused_finder: UnusedObjectFinder | None
-    final_class_keys: set[ClassKey]
     final_members_initialized_in_init: dict[ClassKey, set[str]]
     final_members_requiring_init: dict[ClassKey, dict[str, ast.AST]]
     enum_class_keys: set[ClassKey]
@@ -2146,7 +2145,6 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         self._type_alias_unguarded_refs_by_scope = {}
         self._method_cache = {}
         self._statement_types = set()
-        self.final_class_keys = set()
         self.final_members_initialized_in_init = {}
         self.final_members_requiring_init = {}
         self.enum_class_keys = set()
@@ -3844,7 +3842,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         if any(
             self._is_final_decorator_value(value) for _, value, _ in decorator_values
         ):
-            self.final_class_keys.add(class_key)
+            tobj.mark_final()
         disjoint_base_decorators = [
             decorator
             for _, value, decorator in decorator_values
@@ -8286,18 +8284,10 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         return Qualifier.ClassVar in qualifiers
 
     def _is_final_base_value(self, base_value: Value) -> bool:
-        for tobj in _iter_type_objects_from_base_value(base_value, self.checker):
-            if tobj.typ in self.final_class_keys:
-                return True
-            if isinstance(tobj.typ, type) and safe_issubclass(tobj.typ, enum.Enum):
-                try:
-                    if bool(tobj.typ.__members__):
-                        return True
-                except Exception:
-                    pass
-            if tobj.is_final():
-                return True
-        return False
+        return any(
+            tobj.is_final()
+            for tobj in _iter_type_objects_from_base_value(base_value, self.checker)
+        )
 
     def _check_for_uninitialized_final_members(self, class_key: ClassKey) -> None:
         if not self._is_checking():
