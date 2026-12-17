@@ -2580,22 +2580,15 @@ def _intersect_predicate(
 
 
 def intersection_has_final_member(
-    value: Value, name: str, ctx: CanAssignContext
+    value: IntersectionValue, name: str, ctx: CanAssignContext
 ) -> bool:
-    """A write through an intersection must respect final fields."""
-    if isinstance(value, MultiValuedValue):
-        return any(
-            intersection_has_final_member(member, name, ctx) for member in value.vals
-        )
-    if isinstance(value, IntersectionValue):
-        for member in value.vals:
-            typ = replace_fallback(member)
-            if isinstance(typ, TypedValue):
-                symbol = typ.get_type_object(ctx).get_declared_symbol_from_mro(
-                    name, ctx
-                )
-                if symbol is not None and symbol.is_final:
-                    return True
+    """A writable arm cannot override a Final declaration in another arm."""
+    for member in value.vals:
+        typ = replace_fallback(member)
+        if isinstance(typ, TypedValue):
+            symbol = typ.get_type_object(ctx).get_declared_symbol_from_mro(name, ctx)
+            if symbol is not None and symbol.is_final:
+                return True
     return False
 
 
@@ -2972,42 +2965,6 @@ def _intersect_simple_types(
     return _intersect_typed(left, right, ctx)
 
 
-def _intersect_typed(
-    left: TypedValue, right: TypedValue, ctx: CanAssignContext
-) -> TypeOrIrreducible:
-    if left.typ is tuple and right.typ is tuple:
-        if isinstance(left, SequenceValue) and left.get_member_sequence() is not None:
-            return _intersect_fixed_tuple(left, right, ctx)
-        if isinstance(right, SequenceValue) and right.get_member_sequence() is not None:
-            return _intersect_fixed_tuple(right, left, ctx)
-
-    if isinstance(left, TypedDictValue) and isinstance(right, TypedDictValue):
-        return _intersect_typeddict(left, right, ctx)
-
-    left_tobj = left.get_type_object(ctx)
-    right_tobj = right.get_type_object(ctx)
-    if left_tobj.is_final() and not left_tobj.is_assignable_to_type(right_tobj.typ):
-        return _intersect_final(left, right, ctx)
-    if right_tobj.is_final() and not right_tobj.is_assignable_to_type(left_tobj.typ):
-        return _intersect_final(right, left, ctx)
-
-    # If both types are nominal and are real (non-synthetic) types, we can mirror CPython's logic
-    # to check whether a child class can exist at runtime.
-    if (
-        not left_tobj.is_protocol()
-        and not right_tobj.is_protocol()
-        and not _can_nominal_types_intersect(left_tobj, right_tobj, ctx)
-    ):
-        return NO_RETURN_VALUE
-
-    # TODO: Consider more options for reducing the intersection:
-    # - Certain cases involving incompatible metaclasses can return to Never
-    # - Possibly some cases with attributes of incompatible types (possibly debatable)
-    # - Cases involving compatible SequenceValues, DictIncompleteValue, and other concrete
-    #   subclasses of TypedValue
-    return Irreducible
-
-
 def _intersect_fixed_tuple(
     fixed: SequenceValue, other: TypedValue, ctx: CanAssignContext
 ) -> TypeOrIrreducible:
@@ -3050,6 +3007,42 @@ def _intersect_tuple_element(left: Value, right: Value, ctx: CanAssignContext) -
         ):
             return specific
     return intersect_values(left, right, ctx)
+
+
+def _intersect_typed(
+    left: TypedValue, right: TypedValue, ctx: CanAssignContext
+) -> TypeOrIrreducible:
+    if left.typ is tuple and right.typ is tuple:
+        if isinstance(left, SequenceValue) and left.get_member_sequence() is not None:
+            return _intersect_fixed_tuple(left, right, ctx)
+        if isinstance(right, SequenceValue) and right.get_member_sequence() is not None:
+            return _intersect_fixed_tuple(right, left, ctx)
+
+    if isinstance(left, TypedDictValue) and isinstance(right, TypedDictValue):
+        return _intersect_typeddict(left, right, ctx)
+
+    left_tobj = left.get_type_object(ctx)
+    right_tobj = right.get_type_object(ctx)
+    if left_tobj.is_final() and not left_tobj.is_assignable_to_type(right_tobj.typ):
+        return _intersect_final(left, right, ctx)
+    if right_tobj.is_final() and not right_tobj.is_assignable_to_type(left_tobj.typ):
+        return _intersect_final(right, left, ctx)
+
+    # If both types are nominal and are real (non-synthetic) types, we can mirror CPython's logic
+    # to check whether a child class can exist at runtime.
+    if (
+        not left_tobj.is_protocol()
+        and not right_tobj.is_protocol()
+        and not _can_nominal_types_intersect(left_tobj, right_tobj, ctx)
+    ):
+        return NO_RETURN_VALUE
+
+    # TODO: Consider more options for reducing the intersection:
+    # - Certain cases involving incompatible metaclasses can return to Never
+    # - Possibly some cases with attributes of incompatible types (possibly debatable)
+    # - Cases involving compatible SequenceValues, DictIncompleteValue, and other concrete
+    #   subclasses of TypedValue
+    return Irreducible
 
 
 def _intersect_final(

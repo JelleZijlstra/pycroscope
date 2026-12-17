@@ -14878,20 +14878,20 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             and value.typevar_param.is_self
         ):
             value = TypedValue(self.current_class_key)
-        if intersection_has_final_member(value, node.attr, self):
-            wording = "delete" if is_deletion else "assign to"
-            self._show_error_if_checking(
-                node,
-                f"Cannot {wording} read-only attribute {node.attr!r}",
-                error_code=ErrorCode.incompatible_assignment,
-            )
-            return
         value = replace_fallback(value)
         match value:
             case MultiValuedValue(vals=union_members):
                 for subval in union_members:
                     self._check_attribute_write(node, subval, is_deletion=is_deletion)
             case IntersectionValue(vals=intersection_members):
+                if intersection_has_final_member(value, node.attr, self):
+                    wording = "delete" if is_deletion else "assign to"
+                    self._show_error_if_checking(
+                        node,
+                        f"Cannot {wording} final name {node.attr}",
+                        error_code=ErrorCode.incompatible_assignment,
+                    )
+                    return
                 errors_lists = []
                 success = False
                 for subval in intersection_members:

@@ -17,9 +17,8 @@ For a template literal, pycroscope tracks the individual elements of `.strings`,
 `.values`, and `.interpolations`. For example, if `name` is a `str` and `count` is
 an `int`, then `t"{name}: {count!r}".values` has type `tuple[str, int]`. The
 conversion is stored on the interpolation, so its value is still an integer.
-Pycroscope also uses these field types for literal-name `getattr` calls and
-read-only protocol members. It reports attempts to assign to or delete the
-fields of a template literal or its interpolations.
+Pycroscope uses these field types when checking read-only protocol members
+and reports direct assignments to or deletions of the fields.
 
 ## Extensions
 
@@ -29,9 +28,8 @@ In addition to the standard Python type system, pycroscope supports a number of 
 - `pycroscope.extensions.AsynqCallable` is a variant of `Callable` that applies to `asynq` functions.
 - `pycroscope.extensions.Overlapping[T]` accepts values whose types overlap with `T` (that is, where `T & U` is not `Never`).
 - `pycroscope.extensions.Intersection[A, B]` describes values satisfying both
-  types. For example, `Intersection[tuple[int | str, bytes], tuple[str, object]]`
-  simplifies to `tuple[str, bytes]`. A `Final` field remains immutable even if
-  another member of the intersection declares a writable attribute of the same name.
+  types. For example, `Intersection[tuple[int | str, bytes], tuple[str, bytes | float]]`
+  simplifies to `tuple[str, bytes]`.
 - `pycroscope.extensions.Not[T]` is a negation type that accepts values outside `T`; it is most useful together with `pycroscope.extensions.Intersection`.
 - `pycroscope.extensions.ParameterTypeGuard` is a generalization of PEP 649's `TypeGuard` that allows guards on any parameter to a function. To use it, return `Annotated[bool, ParameterTypeGuard["arg", SomeType]]`.
 - `pycroscope.extensions.ExternalType` is a way to refer to a type that cannot
