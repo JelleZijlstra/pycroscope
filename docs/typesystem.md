@@ -15,8 +15,10 @@ and format specifications, including both `value` and `width` in `t"{value:{widt
 
 For a template literal, pycroscope tracks the individual elements of `.strings`,
 `.values`, and `.interpolations`. For example, if `name` is a `str` and `count` is
-an `int`, then `t"{name}: {count!r}".values` has type `tuple[str, int]`. The
-conversion is stored on the interpolation, so its value is still an integer.
+an `int`, then `t"{name}: {count!r}".values` has type
+`tuple[Intersection[str, Any], Intersection[int, Any]]`. The `Any` in each
+position comes from the stub declaration `Template.values: tuple[Any, ...]`.
+The interpolation stores the conversion separately from the original value.
 Pycroscope uses these field types when checking read-only protocol members
 and reports direct assignments to or deletions of the fields.
 
