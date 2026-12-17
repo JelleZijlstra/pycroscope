@@ -459,6 +459,44 @@ class TestIntersections(TestNameCheckVisitorBase):
             takes_p(Good())
             takes_p(Bad())  # E: incompatible_argument
 
+    @assert_passes(run_in_both_module_modes=True)
+    def test_tuple_intersections(self):
+        from typing import Any, Generic, Protocol, TypeVar
+
+        from typing_extensions import Never, assert_type
+
+        from pycroscope.extensions import Intersection
+
+        T = TypeVar("T")
+
+        class Box(Generic[T]):
+            value: T
+
+        class Container:
+            items: tuple[Box[Any], ...]
+
+        class Pair(Protocol):
+            @property
+            def items(self) -> tuple[Box[str], Box[int]]: ...
+
+        def check(
+            pair: Intersection[Container, Pair],
+            fixed: Intersection[tuple[int | str, bytes], tuple[str, bytes | float]],
+            reverse: Intersection[tuple[str, int], tuple[Any, ...]],
+            disjoint: Intersection[tuple[str, int], tuple[int, ...]],
+            lengths: Intersection[tuple[int], tuple[int, int]],
+            mixed: Intersection[tuple[int, ...], tuple[Any, int | str]],
+        ) -> None:
+            assert_type(pair.items, tuple[Box[str], Box[int]])
+            first, second = pair.items
+            assert_type(first.value, str)
+            assert_type(second.value, int)
+            assert_type(fixed, tuple[str, bytes])
+            assert_type(reverse, tuple[str, int])
+            assert_type(disjoint, Never)
+            assert_type(lengths, Never)
+            assert_type(mixed, tuple[int, int])
+
     @assert_passes()
     def test_typed_value_intersections(self):
         from typing_extensions import Never, assert_type, final

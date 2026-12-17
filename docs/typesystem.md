@@ -18,6 +18,9 @@ In addition to the standard Python type system, pycroscope supports a number of 
 - Callable literals: you can declare a parameter as `Literal[some_function]` and it will accept any callable assignable to `some_function`. Pycroscope also supports Literals of various other types in addition to those supported by [PEP 586](https://www.python.org/dev/peps/pep-0586/).
 - `pycroscope.extensions.AsynqCallable` is a variant of `Callable` that applies to `asynq` functions.
 - `pycroscope.extensions.Overlapping[T]` accepts values whose types overlap with `T` (that is, where `T & U` is not `Never`).
+- `pycroscope.extensions.Intersection[A, B]` describes values satisfying both
+  types. For example, `Intersection[tuple[int | str, bytes], tuple[str, bytes | float]]`
+  simplifies to `tuple[str, bytes]`.
 - `pycroscope.extensions.Not[T]` is a negation type that accepts values outside `T`; it is most useful together with `pycroscope.extensions.Intersection`.
 - `pycroscope.extensions.ParameterTypeGuard` is a generalization of PEP 649's `TypeGuard` that allows guards on any parameter to a function. To use it, return `Annotated[bool, ParameterTypeGuard["arg", SomeType]]`.
 - `pycroscope.extensions.ExternalType` is a way to refer to a type that cannot
