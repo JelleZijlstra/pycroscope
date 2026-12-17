@@ -917,6 +917,21 @@ class ArgSpecCache:
             raise TypeError(f"failed to find a concrete signature or {obj}")
         return replace(sig, allow_call=allow_call)
 
+    def get_new_method_signature(
+        self, method: FunctionType, owner: type
+    ) -> MaybeSignature:
+        # Inspecting the implementation directly for Self binding would lose
+        # the overloads registered by typing and typing_extensions.
+        overloaded = self._get_overloaded_signature(method, impl=None, is_asynq=False)
+        if overloaded is not None:
+            return overloaded
+        sig = self._safe_get_signature(method)
+        if sig is None:
+            return self.get_argspec(method)
+        return self.from_signature(
+            sig, function_object=method, callable_object=method, owner_for_self=owner
+        )
+
     def get_property_accessor_overload_signature(
         self, prop: property, accessor: Callable[..., Any]
     ) -> OverloadedSignature | None:
