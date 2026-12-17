@@ -149,7 +149,7 @@ from .options import (
     add_arguments,
 )
 from .patma import PatmaVisitor
-from .predicates import EqualsPredicate, HasAttr, InPredicate
+from .predicates import EqualsPredicate, InPredicate
 from .reexport import ImplicitReexportTracker
 from .relations import (
     Relation,
@@ -14363,19 +14363,6 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         callee_val = callee_composite.value
         synthetic_lookup_val = callee_val
         resolved_self_value = callee_val
-        if (
-            isinstance(callee_val, PredicateValue)
-            and isinstance(callee_val.predicate, HasAttr)
-            and callee_val.predicate.attr == method_name
-        ):
-            is_dunder = method_name.startswith("__") and method_name.endswith("__")
-            if not is_dunder:
-                return self.get_attribute(
-                    Composite(callee_val),
-                    method_name,
-                    node,
-                    ignore_none=self.options.get_value_for(IgnoreNoneAttributes),
-                )
         if isinstance(callee_val, TypeVarValue):
             fallback_value = callee_val.get_fallback_value()
             fallback_lookup_val = fallback_value.get_type_value(self)

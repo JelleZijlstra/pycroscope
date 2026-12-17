@@ -2022,54 +2022,35 @@ class TestConstraints(TestNameCheckVisitorBase):
                 assert_type(y, Literal[True])
             assert_type(y, bool)
 
-    @assert_passes()
+    @assert_passes(run_in_both_module_modes=True)
     def test_while_hasattr(self):
-        from typing import Optional
+        from typing import Any, Optional, Protocol
 
         from typing_extensions import assert_type
 
-        from pycroscope.predicates import HasAttr
-        from pycroscope.value import IntersectionValue, PredicateValue, TypedValue
+        from pycroscope.extensions import Intersection
 
-        def capybara(x: Optional[int]):
+        class Named(Protocol):
+            @property
+            def name(self) -> Any: ...
+
+        def capybara(x: Optional[int]) -> None:
             assert_type(x, int | None)
             while x is not None and hasattr(x, "name"):
-                assert_is_value(
-                    x,
-                    IntersectionValue(
-                        (
-                            TypedValue(int),
-                            PredicateValue(
-                                HasAttr("name", AnyValue(AnySource.inference))
-                            ),
-                        )
-                    ),
-                )
+                assert_type(x, Intersection[int, Named])
+                assert_type(x.name, Any)
 
-    @assert_passes()
+    @assert_passes(run_in_both_module_modes=True)
     def test_hasattr_annotated_unification(self):
+        from typing import Any
+
         from typing_extensions import assert_type
 
-        from pycroscope.predicates import HasAttr
-        from pycroscope.value import PredicateValue, TypedValue
-
         def capybara(x: int) -> None:
-            assert_type(x, int)
             if hasattr(x, "name"):
-                assert_is_value(
-                    x,
-                    TypedValue(int)
-                    & PredicateValue(HasAttr("name", AnyValue(AnySource.inference))),
-                )
-            # TODO this should simplify to just int
-            assert_is_value(
-                x,
-                (
-                    TypedValue(int)
-                    & PredicateValue(HasAttr("name", AnyValue(AnySource.inference)))
-                )
-                | TypedValue(int),
-            )
+                assert_type(x.name, Any)
+            assert_type(x, int)
+            print(x.name)  # E: undefined_attribute
 
     @assert_passes()
     def test_gt_annotated_unification(self):

@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from dataclasses import InitVar, dataclass, field
 from dataclasses import replace as dataclass_replace
 from itertools import chain
-from typing import TypeVar, cast
+from typing import Protocol, TypeVar, cast
 
 from typing_extensions import assert_never
 
@@ -72,6 +72,7 @@ from .value import (
     NO_RETURN_VALUE,
     UNINITIALIZED_VALUE,
     AnnotatedValue,
+    AnonymousProtocol,
     AnySource,
     AnyValue,
     CallableValue,
@@ -88,6 +89,7 @@ from .value import (
     PartialValue,
     PartialValueOperation,
     PredicateValue,
+    Qualifier,
     SequenceValue,
     SimpleType,
     SubclassValue,
@@ -106,6 +108,7 @@ from .value import (
     UnboundMethodValue,
     Value,
     VariableNameValue,
+    Variance,
     default_value_for_type_param,
     flatten_values,
     get_self_param,
@@ -763,6 +766,34 @@ class Checker:
             type_object.set_declared_type_params(declared_type_params)
         else:
             type_object.clear_declared_type_params()
+
+    def make_anonymous_protocol(self, /, **fields: Value) -> GenericValue:
+        # Share a generic protocol for each set of names. Keeping the values in
+        # the arguments lets normal type variable substitution specialize them.
+        names = tuple(sorted(fields))
+        label = "Protocol{" + ", ".join(names) + "}"
+        owner = AnonymousProtocol("<anonymous>", label, label, names)
+        if self.get_synthetic_class(owner) is None:
+            params = [
+                TypeVarParam(
+                    TypeVar(name, covariant=True), owner, variance=Variance.COVARIANT
+                )
+                for name in names
+            ]
+            self.register_synthetic_type_bases(
+                owner, [TypedValue(Protocol)], declared_type_params=params
+            )
+            tobj = self.make_type_object(owner)
+            for name, param in zip(names, params):
+                tobj.add_declared_symbol(
+                    name,
+                    ClassSymbol(
+                        annotation=TypeVarValue(param),
+                        qualifiers=frozenset({Qualifier.Final}),
+                        is_instance_only=True,
+                    ),
+                )
+        return GenericValue(owner, [fields[name] for name in names])
 
     def register_synthetic_protocol_members(
         self, typ: ClassKey, members: set[str]

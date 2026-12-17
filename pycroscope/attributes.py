@@ -14,7 +14,6 @@ from typing_extensions import assert_never
 
 from .annotations import RuntimeAnnotationsContext, type_from_runtime
 from .options import Options, PyObjectSequenceOption
-from .predicates import HasAttr
 from .relations import intersect_multi
 from .safe import (
     is_generic_alias,
@@ -344,15 +343,6 @@ def _get_attribute_from_value(
             )
         case SuperValue():
             return _get_attribute_from_super_value(root_value, ctx)
-        case PredicateValue(predicate=HasAttr(attr=attr, value=val)) if (
-            attr == ctx.attr
-        ):
-            return val
-        case PredicateValue(predicate=HasAttr()):
-            # TODO: This fixes some tests for now: test_hasattr_on_class_object_preserves_name.
-            # A better solution would be to get better at understanding
-            # attributes on TypedValue(object).
-            return IndeterminateAttribute(None)
         case PredicateValue() | TypeFormValue() | NotValue():
             return _get_attribute_from_value(TypedValue(object), ctx)
         case SyntheticTypeFormValue(runtime_type=runtime_type):
