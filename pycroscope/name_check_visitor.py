@@ -10533,6 +10533,13 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     key = target.val
                 elif isinstance(target, SyntheticClassObjectValue):
                     key = target.class_type.typ
+                elif (
+                    isinstance(target, SubclassValue)
+                    and isinstance(target.typ, TypedValue)
+                    and target.typ.exact
+                ):
+                    # Runtime identity establishes only the class, not its arguments.
+                    key = target.typ.typ
                 else:
                     continue
                 type_constraint = Constraint(
@@ -16081,6 +16088,13 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             # don't bother calling it
             extended_argspec = None
             return_value = AnyValue(AnySource.from_another)
+
+        elif extended_argspec is None and isinstance(
+            class_object := replace_fallback(callee_wrapped), SubclassValue
+        ):
+            # A class object with no known constructor signature can still be
+            # called. Its result is an instance of the declared type.
+            return_value = class_object.typ
 
         elif extended_argspec is None:
             if node is not None:

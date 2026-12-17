@@ -1403,16 +1403,9 @@ class Checker:
                 and method_name == "__new__"
                 and isinstance(method_object, types.FunctionType)
             ):
-                inspect_sig = self.arg_spec_cache._safe_get_signature(method_object)
-                if inspect_sig is not None:
-                    method_sig = self.arg_spec_cache.from_signature(
-                        inspect_sig,
-                        function_object=method_object,
-                        callable_object=method_object,
-                        owner_for_self=typ,
-                    )
-                else:
-                    method_sig = self.arg_spec_cache.get_argspec(method_object)
+                method_sig = self.arg_spec_cache.get_new_method_signature(
+                    method_object, typ
+                )
             else:
                 method_sig = self.arg_spec_cache.get_argspec(method_object)
         if use_direct_method and method_name in {"__new__", "__init__"}:
@@ -2616,6 +2609,28 @@ class Checker:
                 if value.typ.typ is tuple:
                     # Probably an unknown namedtuple
                     return ANY_SIGNATURE
+                tobj = value.typ.get_type_object(self)
+                if tobj.is_protocol():
+                    # Prefer declarations: some Python versions replace even
+                    # an explicit protocol __init__ with a runtime placeholder.
+                    synthetic = self.get_synthetic_class(value.typ.typ)
+                    if synthetic is not None and any(
+                        get_synthetic_member_initializer(tobj, name) is not None
+                        for name in ("__new__", "__init__")
+                    ):
+                        return self._get_synthetic_constructor_signature(
+                            synthetic,
+                            get_return_override=get_return_override,
+                            get_call_attribute=get_call_attribute,
+                        )
+                    if isinstance(value.typ.typ, ClassOwner):
+                        return None
+                    init = value.typ.typ.__init__
+                    if value.typ.typ.__new__ is object.__new__ and (
+                        is_typing_name(init, "_no_init_or_replace_init")
+                        or is_typing_name(init, "_no_init")
+                    ):
+                        return None
                 argspec = self.arg_spec_cache.get_argspec(
                     value.typ.typ, allow_synthetic_type=True
                 )
@@ -2678,7 +2693,7 @@ class Checker:
                         get_return_override=get_return_override,
                         get_call_attribute=get_call_attribute,
                     )
-                    for subval in value.get_call_members(self)
+                    for subval in value.vals
                 ]
             )
         else:

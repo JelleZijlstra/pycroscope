@@ -1950,8 +1950,8 @@ def _constrain_value(
     if not values:
         return NO_RETURN_VALUE
     if simplification_limit is not None:
-        return unite_and_simplify(*values, limit=simplification_limit)
-    return unite_values(*values)
+        return unite_and_simplify(*values, limit=simplification_limit, ctx=ctx)
+    return unite_values(*values, ctx=ctx)
 
 
 def annotate_with_constraint(value: Value, constraint: AbstractConstraint) -> Value:

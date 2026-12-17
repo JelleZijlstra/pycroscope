@@ -587,11 +587,10 @@ def _has_relation_impl(
                 return CanAssignError(f"{right} is not {relation.description} {left}")
             return _has_relation(left, TypedValue(type), relation_ctx)
         if isinstance(left, SubclassValue) and isinstance(right.class_type, TypedValue):
-            return _has_relation(
-                left,
-                SubclassValue(_specialized_synthetic_class_type(right, ctx)),
-                relation_ctx,
-            )
+            instance = _specialized_class_type(right.class_type, ctx)
+            if isinstance(left.typ, TypedValue) and left.typ.exact:
+                instance = instance.with_exact(True)
+            return _has_relation(left, SubclassValue(instance), relation_ctx)
         if isinstance(left, CallableValue):
             signature = ctx.signature_from_value(right)
             if signature is None:
@@ -939,6 +938,11 @@ def _has_relation_impl(
             elif isinstance(left.typ, TypeVarValue):
                 return CanAssignError(f"{right} is not {relation.description} {left}")
             elif isinstance(left.typ, TypedValue):
+                if left.typ.exact:
+                    instance = _specialized_class_type(TypedValue(right.val), ctx)
+                    return _has_relation(
+                        left.typ, instance.with_exact(True), relation_ctx
+                    )
                 left_tobj = left.typ.get_type_object(ctx)
                 return left_tobj.can_assign(
                     left,
@@ -1309,11 +1313,11 @@ def _has_relation_impl(
     return CanAssignError(f"{right} is not {relation.description} {left}")
 
 
-def _specialized_synthetic_class_type(
-    synthetic_class: SyntheticClassObjectValue, ctx: CanAssignContext
+def _specialized_class_type(
+    class_type: TypedValue, ctx: CanAssignContext
 ) -> TypedValue:
-    class_typ = synthetic_class.class_type.typ
-    tobj = synthetic_class.get_type_object(ctx)
+    class_typ = class_type.typ
+    tobj = ctx.make_type_object(class_typ)
     declared = tobj.get_declared_type_params()
     if declared:
         substitutions = TypeVarMap()
@@ -1325,7 +1329,7 @@ def _specialized_synthetic_class_type(
             substitutions = substitutions.with_value(param, specialized_arg)
             specialized_args.append(specialized_arg)
         return GenericValue(class_typ, specialized_args)
-    return synthetic_class.class_type
+    return class_type
 
 
 def _coerce_paramspec_generic_arg_for_relation(arg: Value, *, other: Value) -> Value:
