@@ -2165,9 +2165,9 @@ def _merge_property_funcs(
     runtime_symbol: ClassSymbol | None, typeshed_symbol: ClassSymbol | None
 ) -> ClassSymbol | None:
     match (runtime_symbol, typeshed_symbol):
-        case (None, None):
-            return None
-        case (None, typeshed_symbol):
+        case (None | ClassSymbol(initializer=AnyValue()), _):
+            # Runtime getset descriptors expose only placeholder accessors.
+            # A stub property also tells us which accessors are absent.
             return typeshed_symbol
         case (runtime_symbol, None):
             return runtime_symbol
