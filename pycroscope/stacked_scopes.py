@@ -252,6 +252,8 @@ class ConstraintType(enum.Enum):
     """`constraint.value` is a :class:`pycroscope.value.Value` to intersect with."""
     precise_intersect_with = 10
     """Like `intersect_with`, but negative narrowing preserves `T & Not[U]`."""
+    is_exact = 11
+    """A runtime identity comparison against the result of type()."""
 
 
 class AbstractConstraint:
@@ -439,8 +441,16 @@ class Constraint(AbstractConstraint):
             else:
                 yield subtract_values(value, self.value, ctx)
 
-        elif self.constraint_type == ConstraintType.precise_intersect_with:
+        elif self.constraint_type in (
+            ConstraintType.precise_intersect_with,
+            ConstraintType.is_exact,
+        ):
             if self.positive:
+                if self.constraint_type == ConstraintType.is_exact and isinstance(
+                    inner_value, AnyValue
+                ):
+                    yield self.value
+                    return
                 yield intersect_values(value, self.value, ctx)
             else:
                 yield intersect_values(value, NotValue(self.value), ctx)
@@ -493,6 +503,19 @@ def _maybe_narrow_for_truthiness(
         case _:
             return None
     return intersect_values(value, predicate, ctx)
+
+
+@dataclass(frozen=True)
+class TypeOfConstraint(AbstractConstraint):
+    """Track the argument of type() for subsequent class identity checks."""
+
+    varname: VarnameWithOrigin
+
+    def apply(self) -> Iterable[Constraint]:
+        return []
+
+    def invert(self) -> AbstractConstraint:
+        return NULL_CONSTRAINT
 
 
 @dataclass(frozen=True)

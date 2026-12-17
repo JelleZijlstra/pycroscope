@@ -2473,6 +2473,18 @@ class Checker:
 
         elif isinstance(value, SubclassValue):
             if isinstance(value.typ, TypedValue):
+                if isinstance(value.typ, GenericValue) and value.typ.exact:
+                    origin = self.signature_from_value(
+                        TypedValue(value.typ.typ).class_object(),
+                        get_return_override=get_return_override,
+                        get_call_attribute=get_call_attribute,
+                    )
+                    if origin is None:
+                        return None
+                    params = self.get_type_parameters(value.typ.typ)
+                    return origin.substitute_typevars(
+                        typevar_map_from_varlike_pairs(zip(params, value.typ.args))
+                    )
                 if value.typ.typ is tuple:
                     # Probably an unknown namedtuple
                     return ANY_SIGNATURE

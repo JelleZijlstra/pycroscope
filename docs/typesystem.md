@@ -17,6 +17,7 @@ In addition to the standard Python type system, pycroscope supports a number of 
 
 - Callable literals: you can declare a parameter as `Literal[some_function]` and it will accept any callable assignable to `some_function`. Pycroscope also supports Literals of various other types in addition to those supported by [PEP 586](https://www.python.org/dev/peps/pep-0586/).
 - `pycroscope.extensions.AsynqCallable` is a variant of `Callable` that applies to `asynq` functions.
+- `pycroscope.extensions.Exact[C]` requires an instance whose runtime class is exactly `C`.
 - `pycroscope.extensions.Overlapping[T]` accepts values whose types overlap with `T` (that is, where `T & U` is not `Never`).
 - `pycroscope.extensions.Intersection[A, B]` describes values satisfying both
   types. For example, `Intersection[tuple[int | str, bytes], tuple[str, bytes | float]]`
@@ -34,6 +35,44 @@ In addition to the standard Python type system, pycroscope supports a number of 
   with custom user-defined checks.
 
 They are explained in more detail below.
+
+### Exact types
+
+`Exact[C]` means that `type(x) is C`. An `Exact[C]` can be used wherever `C`
+is expected. A subclass instance cannot satisfy `Exact[C]`, even when the
+subclass is final. Numeric promotions do not apply inside `Exact`, so
+`Exact[float]` excludes integers and `Exact[int]` excludes booleans.
+
+```python
+from pycroscope.extensions import Exact
+
+def encode(value: Exact[int]) -> str:
+    return str(value)
+
+def example(value: int) -> None:
+    encode(1)
+    encode(True)  # error
+    encode(value)  # error, value could be an instance of a subclass
+    if type(value) is int:
+        encode(value)
+```
+
+Literals and instances of final classes can satisfy an exact type.
+An identity check works in either order. The negative branch excludes
+alternatives known to have that exact class, while retaining possible
+subclasses.
+
+When inferring generic arguments, pycroscope widens exact types wherever it
+widens literals. For example, suppose `Box[T]` stores its argument in a
+mutable field of type `T`. Given `x: Exact[C]`, pycroscope infers `Box[C]`
+for `Box(x)`. To restrict the field to exact instances, write
+`Box[Exact[C]](x)`.
+
+Use a single class as the argument. `Any`, protocols, and unions are invalid.
+Generic arguments keep their ordinary variance, so `Exact[list[int]]`
+requires a built-in list with element type `int`. The annotation
+`type[Exact[C]]` denotes the class object `C` itself. At runtime, use
+`type(x) is C` to test membership.
 
 ### Extended literals
 

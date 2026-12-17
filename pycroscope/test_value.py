@@ -875,7 +875,8 @@ def test_synthetic_class_object_value_matches_specialized_type() -> None:
 
     # Unspecialized class objects should still match specialized type[...] forms.
     assert_can_assign(specialized, synthetic_cls)
-    assert_can_assign(synthetic_cls, specialized)
+    # The reverse fails because type[C[int]] can also be a subclass of C.
+    assert_cannot_assign(synthetic_cls, specialized)
 
 
 def test_synthetic_class_object_value_unresolved_nominal_class() -> None:

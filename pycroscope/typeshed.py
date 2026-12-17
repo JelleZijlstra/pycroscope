@@ -1448,7 +1448,11 @@ class TypeshedFinder:
             allow_call=allow_call,
             evaluator=evaluator,
             deprecated=deprecated,
-            self_param=(get_self_param(owner.class_key) if owner is not None else None),
+            self_param=(
+                get_self_param(owner.class_key)
+                if owner is not None and not is_staticmethod
+                else None
+            ),
         )
 
     def _parse_param_list(

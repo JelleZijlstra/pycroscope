@@ -257,16 +257,21 @@ class AttributePolicy:
 
     def get_self_value(self, ctx: CanAssignContext, *, is_metaclass: bool) -> Value:
         """Value to be used for specializing typing.Self."""
-        if self.self_value is not None:
-            return self.self_value
-        if is_metaclass:
-            return self.get_receiver_class(ctx)
-        else:
-            return self.get_receiver_instance(ctx)
+        value = self.self_value
+        if value is None:
+            value = (
+                self.get_receiver_class(ctx)
+                if is_metaclass
+                else self.get_receiver_instance(ctx)
+            )
+        # Self binds to the class, so a parameter of type Self still accepts subclasses.
+        return value.with_exact(False) if isinstance(value, TypedValue) else value
 
 
 def instance_type_to_class_type(value: Value) -> Value:
     match value:
+        case TypedValue(exact=True):
+            return value.class_object()
         case TypedValue():
             return SubclassValue(value)
         case KnownValue(val=val):
@@ -1536,12 +1541,17 @@ class TypeObject:
         # TODO: Revisit whether __class__ and __dict__ should remain bespoke
         # get_attribute() special cases instead of falling out of general lookup.
         if not policy.on_class and name == "__class__":
+            class_value = (
+                policy.receiver.class_object()
+                if isinstance(policy.receiver, TypedValue) and policy.receiver.exact
+                else AnyValue(AnySource.inference)
+            )
             return TypeObjectAttribute(
                 name=name,
-                value=AnyValue(AnySource.inference),
-                declared_value=AnyValue(AnySource.inference),
-                raw_value=AnyValue(AnySource.inference),
-                symbol=ClassSymbol(initializer=AnyValue(AnySource.inference)),
+                value=class_value,
+                declared_value=class_value,
+                raw_value=class_value,
+                symbol=ClassSymbol(initializer=class_value),
                 owner=self,
                 is_property=False,
                 is_metaclass_owner=False,
