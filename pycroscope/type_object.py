@@ -68,6 +68,7 @@ from .stacked_scopes import Composite
 from .value import (
     UNINITIALIZED_VALUE,
     AnnotatedValue,
+    AnonymousProtocol,
     AnySource,
     AnyValue,
     BoundsMap,
@@ -747,6 +748,10 @@ class TypeObject:
         )
 
     def _compute_protocol_members(self) -> set[str]:
+        if isinstance(self.typ, AnonymousProtocol):
+            # All fields are explicit requirements, even names like __origin__
+            # that are normally metadata on a protocol class.
+            return set(self.typ.fields)
         if not self.is_protocol():
             return set()
         members = (

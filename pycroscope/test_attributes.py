@@ -1656,6 +1656,18 @@ class TestAttributes(TestNameCheckVisitorBase):
 
 class TestHasAttr(TestNameCheckVisitorBase):
     @assert_passes(run_in_both_module_modes=True)
+    def test_hasattr_protocol_metadata(self):
+        from typing import Any
+
+        from typing_extensions import assert_type
+
+        def check(obj: object) -> None:
+            assert hasattr(obj, "__origin__")
+            assert hasattr(obj, "__metadata__")
+            assert_type(obj.__origin__, Any)
+            assert_type(obj.__metadata__, Any)
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_hasattr_protocol(self):
         from typing import Any, Protocol
 
