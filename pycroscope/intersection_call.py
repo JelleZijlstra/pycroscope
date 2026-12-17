@@ -124,7 +124,7 @@ def _determine_signatures(
 ) -> tuple[ConcreteSignature, ...] | None:
     signatures = []
     noncallable = []
-    for member in callee.vals:
+    for member in callee.get_call_members(ctx.can_assign_ctx):
         signature = as_concrete_signature(get_signature(member), ctx=ctx.can_assign_ctx)
         if signature is not None:
             signatures.append(signature)

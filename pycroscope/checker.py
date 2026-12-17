@@ -2647,7 +2647,7 @@ class Checker:
                         get_return_override=get_return_override,
                         get_call_attribute=get_call_attribute,
                     )
-                    for subval in value.vals
+                    for subval in value.get_call_members(self)
                 ]
             )
         else:
