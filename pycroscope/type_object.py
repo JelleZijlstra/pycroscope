@@ -1187,6 +1187,42 @@ class TypeObject:
             return TypedValue(type(self.typ))
         return TypedValue(type)  # placeholder
 
+    def get_metaclass_call(self) -> Value | None:
+        """Look up an unbound metaclass __call__ override, including inherited ones."""
+        if isinstance(self.typ, type):
+            return self._declared_metaclass_call()
+        # Synthetic classes don't yet inherit get_metaclass() from bases.
+        for entry in self.get_mro():
+            if entry.is_virtual:
+                continue
+            if entry.tobj is None:
+                return AnyValue(AnySource.inference)
+            call = entry.tobj._declared_metaclass_call()
+            if call is not None:
+                return call
+        return None
+
+    def _declared_metaclass_call(self) -> Value | None:
+        metaclass = self.get_metaclass()
+        if isinstance(metaclass, AnyValue):
+            return metaclass
+        if metaclass.typ is type:
+            return None
+        meta = metaclass.get_type_object(self._checker)
+        if meta.has_any_base():
+            return AnyValue(AnySource.inference)
+        runtime, stub = meta._select_declared_attribute("__call__")
+        selected = runtime
+        if stub is not None and (
+            runtime is None or stub.mro_index <= runtime.mro_index
+        ):
+            selected = stub
+        if selected is None:
+            return AnyValue(AnySource.inference)
+        if selected.owner.typ is type:
+            return None
+        return selected.symbol.initializer or AnyValue(AnySource.inference)
+
     def set_metaclass(self, metaclass: MroValue) -> None:
         self._metaclass = metaclass
 
