@@ -708,6 +708,16 @@ def _has_relation_impl(
                     f"{right} is not {relation.description} {left}", children=errors
                 )
             return intersect_bounds_maps(bounds_maps)
+        # A less precise arm must not make an immutable field writable.
+        if isinstance(left, TypedValue):
+            protocol = left.get_type_object(ctx)
+            for name in protocol.get_protocol_members():
+                if intersection_has_final_member(right, name, ctx):
+                    symbol = protocol.get_declared_symbol_from_mro(name, ctx)
+                    if symbol is not None and symbol.is_writable:
+                        return CanAssignError(
+                            f"Protocol requires writable attribute {name!r}"
+                        )
         # At least one member must be a subtype
         bounds_maps = []
         errors = []
@@ -2567,6 +2577,19 @@ def _intersect_predicate(
     if inters is None:
         return Irreducible
     return gradualize(inters)
+
+
+def intersection_has_final_member(
+    value: IntersectionValue, name: str, ctx: CanAssignContext
+) -> bool:
+    """A writable arm cannot override a Final declaration in another arm."""
+    for member in value.vals:
+        typ = replace_fallback(member)
+        if isinstance(typ, TypedValue):
+            symbol = typ.get_type_object(ctx).get_declared_symbol_from_mro(name, ctx)
+            if symbol is not None and symbol.is_final:
+                return True
+    return False
 
 
 def intersect_multi(values: Sequence[Value], ctx: CanAssignContext) -> GradualType:
