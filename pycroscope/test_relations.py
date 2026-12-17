@@ -654,6 +654,75 @@ def test_literal_union_bounds() -> None:
 
 class TestExact(TestNameCheckVisitorBase):
     @assert_passes(run_in_both_module_modes=True)
+    def test_complementary_joins(self):
+        from typing_extensions import assert_type
+
+        from pycroscope.extensions import Exact, Intersection, Not
+
+        class A:
+            pass
+
+        class B(A):
+            pass
+
+        def check(x: object, a: A, other: str, flag: bool) -> None:
+            if type(x) is int:
+                assert_type(x, Exact[int])
+            else:
+                assert_type(x, Not[Exact[int]])
+            assert_type(x, object)
+            if type(x) is str:
+                pass
+            assert_type(x, object)
+            if type(a) is not A:
+                assert_type(a, Intersection[A, Not[Exact[A]]])
+            else:
+                assert_type(a, Exact[A])
+            assert_type(a, A)
+            if isinstance(a, B):
+                pass
+            assert_type(a, A)
+            if flag:
+                result = other
+            elif type(a) is A:
+                result = a
+            else:
+                result = a
+            assert_type(result, A | str)
+            if type(x) is int:
+                x = other
+            assert_type(x, str | Not[Exact[int]])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_shared_intersection_join(self):
+        from typing_extensions import assert_type
+
+        from pycroscope.extensions import Intersection, Not
+
+        class A:
+            pass
+
+        class B:
+            pass
+
+        def check(
+            yes: Intersection[A, B],
+            no: Intersection[A, Not[B]],
+            other: Not[B],
+            flag: bool,
+        ) -> None:
+            if flag:
+                x = yes
+            else:
+                x = no
+            assert_type(x, A)
+            if flag:
+                y = yes
+            else:
+                y = other
+            assert_type(y, Intersection[A, B] | Not[B])
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_numbers(self):
         from typing_extensions import assert_type
 

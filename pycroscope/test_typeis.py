@@ -1021,10 +1021,8 @@ class TestTypeIs(TestNameCheckVisitorBase):
             if Z().typeguard(x=n):
                 assert_type(n, int)
 
-    @assert_passes()
+    @assert_passes(run_in_both_module_modes=True)
     def testStaticMethodTypeIs(self):
-        from typing import Union
-
         from typing_extensions import TypeIs, assert_type
 
         from pycroscope.extensions import Not
@@ -1040,7 +1038,9 @@ class TestTypeIs(TestNameCheckVisitorBase):
         def capybara(x: object):
             if Y().typeguard(x):
                 assert_type(x, int)
-            assert_type(x, Union[int, Not[int]])
+            else:
+                assert_type(x, Not[int])
+            assert_type(x, object)
             if Y.typeguard(x):
                 assert_type(x, int)
 
