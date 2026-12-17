@@ -904,6 +904,29 @@ class TestExact(TestNameCheckVisitorBase):
             def __init__(self, x: T) -> None:
                 self.x = x
 
+        class Sub(Box[str]):
+            pass
+
+        class SubInt(Box[int]):
+            pass
+
+        def accept(cls: type[Exact[Box[int]]]) -> None:
+            pass
+
+        def classes(sub: type[Sub], box: Exact[Box[int]]) -> None:
+            accept(Box)
+            accept(Sub)  # E: incompatible_argument
+            accept(SubInt)  # E: incompatible_argument
+            accept(sub)  # E: incompatible_argument
+            accept(type(box))
+            assert_type(type(box)(1), Exact[Box[int]])
+
+        def narrow(a: Box[int], b: Box[str], box: Exact[Box[int]]) -> None:
+            if type(a) is type(box):
+                assert_type(a, Exact[Box[int]])
+            if type(box) is type(b):
+                assert_type(b, Exact[Box[str]])
+
         def strings(cls: type[Exact[Box[str]]]) -> None:
             pass
 

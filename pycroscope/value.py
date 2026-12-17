@@ -3102,6 +3102,13 @@ class SubclassValue(Value):
                 children=[left_errors, right_errors],
             )
         elif isinstance(other, SubclassValue):
+            # Different specializations can denote the same runtime class.
+            if (
+                isinstance(self.typ, TypedValue)
+                and isinstance(other.typ, TypedValue)
+                and self.typ.typ == other.typ.typ
+            ):
+                return None
             left_errors = self.can_assign(other, ctx)
             if not isinstance(left_errors, CanAssignError):
                 return None

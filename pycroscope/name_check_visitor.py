@@ -10533,6 +10533,13 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     key = target.val
                 elif isinstance(target, SyntheticClassObjectValue):
                     key = target.class_type.typ
+                elif (
+                    isinstance(target, SubclassValue)
+                    and isinstance(target.typ, TypedValue)
+                    and target.typ.exact
+                ):
+                    # Runtime identity establishes only the class, not its arguments.
+                    key = target.typ.typ
                 else:
                     continue
                 type_constraint = Constraint(
