@@ -1473,6 +1473,127 @@ class TestDunder(TestNameCheckVisitorBase):
 
 class TestGenericClasses(TestNameCheckVisitorBase):
     @skip_before((3, 12))
+    def test_paramspec_unpack_specialization(self):
+        self.assert_passes(
+            """
+            from typing import Callable, Unpack, assert_type
+
+            class Foo[**P]:
+                x: Callable[P, int]
+
+            def f(wut: Foo[Unpack[tuple[int, str]]]) -> None:
+                assert_type(wut.x(1, "text"), int)
+                wut.x("text", "text")  # E: incompatible_argument
+                wut.x(1)  # E: incompatible_call
+            def f_star(wut: Foo[*tuple[int, str]]) -> None: ...
+            def f_list(wut: Foo[[Unpack[tuple[int, str]]]]) -> None: ...
+            def f_prefix(wut: Foo[int, *tuple[str, bytes]]) -> None: ...
+            def f_empty(wut: Foo[Unpack[tuple[()]]]) -> None: ...
+
+            def g(a: Foo[int, str], b: Foo[str, int, bytes],
+                  c: Foo[int, str, bytes], empty: Foo[[]]) -> None:
+                f(a)
+                f(b)  # E: incompatible_argument
+                f_star(a)
+                f_star(b)  # E: incompatible_argument
+                f_list(a)
+                f_list(b)  # E: incompatible_argument
+                f_prefix(c)
+                f_prefix(a)  # E: incompatible_argument
+                f_empty(empty)
+                f_empty(a)  # E: incompatible_argument
+                assert_type(a.x(1, "text"), int)
+
+            def constructors() -> None:
+                a: Foo[int, str] = Foo[Unpack[tuple[int, str]]]()
+                b: Foo[int, str, bytes] = Foo[int, *tuple[str, bytes]]()
+                c: Foo[[]] = Foo[Unpack[tuple[()]]]()
+                f(a)
+                f_prefix(b)
+                f_empty(c)
+
+            def invalid(wut: Foo[Unpack[int]]) -> None: ...  # E: invalid_annotation
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_paramspec_unpack_legacy(self):
+        from typing import Callable, Generic, ParamSpec
+
+        from typing_extensions import Unpack
+
+        P = ParamSpec("P")
+
+        class Foo(Generic[P]):
+            x: Callable[P, int]
+
+        def f(wut: Foo[Unpack[tuple[int, str]]]) -> None: ...
+
+        def use(a: Foo[int, str], b: Foo[str, int]) -> None:
+            f(a)
+            f(b)  # E: incompatible_argument
+
+    @skip_before((3, 12))
+    def test_paramspec_forward_typevartuple(self):
+        self.assert_passes(
+            """
+            from collections.abc import Callable
+
+            class Foo[**P]:
+                x: Callable[P, int]
+
+            def enqueue[*Ts](target: Foo[*Ts], args: tuple[*Ts]) -> None:
+                target.x(*args)
+
+            def use(a: Foo[int, str], empty: Foo[[]]) -> None:
+                enqueue(a, (1, "text"))
+                enqueue(empty, ())
+                enqueue(a, ("text", 1))  # E: incompatible_call
+                enqueue(a, (1,))  # E: incompatible_call
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 12))
+    def test_paramspec_unpack_in_list_and_alias(self):
+        self.assert_passes(
+            """
+            from typing import Callable, Unpack, assert_type
+
+            class Foo[**P]:
+                x: Callable[P, int]
+
+            class Task[**P, R]:
+                x: Callable[P, R]
+
+            type Alias[**P] = Foo[P]
+
+            def unpacked[*Ts](target: Foo[[*Ts]], args: tuple[*Ts]) -> int:
+                return target.x(*args)
+
+            def nested[*Ts](target: Task[[*Ts], int], args: tuple[*Ts]) -> int:
+                return target.x(*args)
+
+            def via_alias[*Ts](target: Alias[*Ts], args: tuple[*Ts]) -> int:
+                return target.x(*args)
+
+            def mixed_fixed(target: Task[[Unpack[tuple[int, str]]], int]) -> int:
+                return target.x(1, "text")
+
+            def use(a: Foo[int, str], b: Task[[int, str], int]) -> None:
+                assert_type(unpacked(a, (1, "text")), int)
+                assert_type(nested(b, (1, "text")), int)
+                assert_type(via_alias(a, (1, "text")), int)
+                assert_type(mixed_fixed(b), int)
+                unpacked(a, ("text", 1))  # E: incompatible_call
+                nested(b, ("text", 1))  # E: incompatible_call
+                via_alias(a, ("text", 1))  # E: incompatible_call
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 12))
     def test_paramspec_flat_specialization_constructor_does_not_crash(self):
         self.assert_passes(
             """
