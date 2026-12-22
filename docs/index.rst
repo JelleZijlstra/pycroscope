@@ -11,6 +11,7 @@ pycroscope: A semi-static typechecker
    :caption: Contents:
 
    faq
+   playground
    configuration
    typesystem
    design

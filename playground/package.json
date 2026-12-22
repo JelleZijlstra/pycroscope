@@ -1,0 +1,14 @@
+{
+  "name": "pycroscope-playground",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test.mjs"
+  },
+  "dependencies": {
+    "pyodide": "314.0.8"
+  },
+  "devDependencies": {
+    "playwright": "1.58.2"
+  }
+}
