@@ -105,6 +105,22 @@ class TestUnsafeOverlap(TestNameCheckVisitorBase):
                     assert_type(x, Exact[complex])
 
     @assert_passes(run_in_both_module_modes=True)
+    def test_nan_membership(self):
+        from cmath import nanj
+        from math import nan
+
+        from typing_extensions import assert_never
+
+        from pycroscope.extensions import Exact
+
+        def check(x: Exact[float], z: Exact[complex]):
+            # A NaN can be the very object in the tuple.
+            if x in (nan,):
+                assert_never(x)  # E: incompatible_argument
+            if z in (nanj,):
+                assert_never(z)  # E: incompatible_argument
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_exact_numeric_equality(self):
         from typing_extensions import Literal, Never, assert_type
 

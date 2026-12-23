@@ -203,12 +203,16 @@ class InPredicate:
         ):
             return value
         elif positive:
-            acceptable_values = [
-                match
-                for pattern_val in self.pattern_vals
-                if (match := EqualsPredicate(pattern_val, self.ctx)(value, True))
-                is not None
-            ]
+            acceptable_values = []
+            for pattern_val in self.pattern_vals:
+                match = EqualsPredicate(pattern_val, self.ctx)(value, True)
+                if match is None:
+                    # Membership also matches by identity, even for NaN.
+                    match = EqualsPredicate(pattern_val, self.ctx, use_is=True)(
+                        value, True
+                    )
+                if match is not None:
+                    acceptable_values.append(match)
             if acceptable_values:
                 return unite_values(*acceptable_values)
             else:
