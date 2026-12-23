@@ -354,6 +354,22 @@ class TestScopeHelpers:
         with scope.loop_scope() as loop_scopes:
             assert loop_scopes == []
 
+    def test_skipped_local_respects_global(self):
+        outer = Scope(ScopeType.module_scope, {"x": KnownValue(1), "y": KnownValue(2)})
+        scope = FunctionScope(outer)
+        ref = ReferencingValue(outer, "y")
+        scope.set("y", ref, "global", VisitorState.collect_names)
+        scope.record_skipped_local("x")
+        scope.record_skipped_local("y")
+
+        ctx = Checker()
+        state = VisitorState.check_names
+        _, owner, _ = scope.get("x", None, state, can_assign_ctx=ctx)
+        assert owner is scope
+        assert "x" in scope
+        value, _, _ = scope.get("y", None, state, can_assign_ctx=ctx)
+        assert value == KnownValue(2)
+
     def test_function_scope_ignores_constraint_without_varname(self):
         function_scope = FunctionScope(Scope(ScopeType.module_scope))
         function_scope._add_single_constraint(
