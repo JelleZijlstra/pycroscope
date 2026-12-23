@@ -11824,8 +11824,9 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 self.add_constraint(node, constraint)
                 self._generic_visit_list(node.body)
             self.scopes.combine_subscopes([body_scope])
-            self._annotate_skipped_subtree(node.orelse)
+            self._visit_skipped_branch(node.orelse)
         elif definite_value is False:
+            self._visit_skipped_branch(node.body)
             with (
                 self.scopes.subscope() as else_scope,
                 override(self, "prefer_static_module_assignments", True),
@@ -11833,7 +11834,6 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 self.add_constraint(node, constraint.invert())
                 self._generic_visit_list(node.orelse)
             self.scopes.combine_subscopes([else_scope])
-            self._annotate_skipped_subtree(node.body)
         elif unreachable_condition_value is True:
             with self.scopes.subscope() as body_scope:
                 self.add_constraint(node, constraint)
@@ -11881,7 +11881,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 self.add_constraint(node, constraint)
                 then_val = self.visit(node.body)
             self.scopes.combine_subscopes([if_scope])
-            self._annotate_skipped_subtree([node.orelse])
+            self._visit_skipped_branch([node.orelse])
             return then_val
         if definite_value is False:
             with (
@@ -11891,7 +11891,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 self.add_constraint(node, constraint.invert())
                 else_val = self.visit(node.orelse)
             self.scopes.combine_subscopes([else_scope])
-            self._annotate_skipped_subtree([node.body])
+            self._visit_skipped_branch([node.body])
             return else_val
         if unreachable_condition_value is True:
             with self.scopes.subscope() as if_scope:
@@ -11926,7 +11926,14 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         self.scopes.combine_subscopes([if_scope, else_scope])
         return unite_values(then_val, else_val)
 
-    def _annotate_skipped_subtree(self, nodes: Iterable[ast.AST]) -> None:
+    def _visit_skipped_branch(self, nodes: Sequence[ast.AST]) -> None:
+        # A static guard can prevent evaluation, but cannot change which
+        # names belong to this function or whether it is a generator.
+        if self._is_collecting() and nodes:
+            scope = self._containing_function_scope()
+            if scope is not None:
+                for node in nodes:
+                    self._collect_skipped_bindings(node, scope)
         if not self.annotate:
             return
         for node in nodes:
@@ -11936,6 +11943,48 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 if hasattr(subnode, "inferred_value"):
                     continue
                 set_inferred_value(subnode, AnyValue(AnySource.inference))
+
+    def _collect_skipped_bindings(self, node: ast.AST, scope: FunctionScope) -> None:
+        # Only descend into expressions evaluated in the surrounding scope.
+        # In particular, parameters and nested bodies have their own scope.
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            scope.record_skipped_local(node.name)
+            for decorator in node.decorator_list:
+                self._collect_skipped_bindings(decorator, scope)
+            if isinstance(node, ast.ClassDef):
+                for base in node.bases:
+                    self._collect_skipped_bindings(base, scope)
+                for keyword in node.keywords:
+                    self._collect_skipped_bindings(keyword.value, scope)
+            else:
+                self._collect_skipped_bindings(node.args, scope)
+            return
+        if isinstance(node, ast.Lambda):
+            self._collect_skipped_bindings(node.args, scope)
+            return
+        if isinstance(node, ast.comprehension):
+            # The iteration target is local to the comprehension.
+            self._collect_skipped_bindings(node.iter, scope)
+            for condition in node.ifs:
+                self._collect_skipped_bindings(condition, scope)
+            return
+        if isinstance(node, ast.Global):
+            self.visit_Global(node)
+        elif isinstance(node, ast.Nonlocal):
+            self.visit_Nonlocal(node)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            scope.record_skipped_local(node.id)
+        elif isinstance(node, ast.alias):
+            scope.record_skipped_local(node.asname or node.name.partition(".")[0])
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+            if node.name is not None:
+                scope.record_skipped_local(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest is not None:
+            scope.record_skipped_local(node.rest)
+        elif isinstance(node, (ast.Yield, ast.YieldFrom)):
+            self.is_generator = True
+        for child in ast.iter_child_nodes(node):
+            self._collect_skipped_bindings(child, scope)
 
     def constraint_from_condition(
         self, node: ast.AST, check_boolability: bool = True
