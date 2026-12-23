@@ -14070,6 +14070,15 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     )
                     or _should_use_static_annotation_subscript(stripped_root.value)
                 )
+                # Recursive aliases without runtime objects can still be
+                # inference Any while their source is being checked. Preserve
+                # that uncertainty rather than constructing an invalid annotation.
+                if (
+                    should_use_static_annotation_subscript
+                    and self.in_type_alias_definition
+                    and stripped_root.value == AnyValue(AnySource.inference)
+                ):
+                    return stripped_root.value
                 if should_use_static_annotation_subscript:
                     return_value = PartialValue(
                         PartialValueOperation.SUBSCRIPT,
