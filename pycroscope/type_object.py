@@ -1248,23 +1248,41 @@ class TypeObject:
                 return stub
         return runtime
 
+    def _constructor_metaclass(self, seen: dict[ClassKey, MroValue]) -> MroValue:
+        """Choose the most derived metaclass before looking up __call__."""
+        winner = self.get_metaclass()
+        if isinstance(self.typ, type) or isinstance(winner, AnyValue):
+            return winner
+        if self.typ in seen:
+            return seen[self.typ]
+        # Share results across diamonds and break cycles in invalid classes.
+        seen[self.typ] = AnyValue(AnySource.inference)
+        for base in self.get_direct_bases():
+            if isinstance(base, AnyValue):
+                return base
+            candidate = base.get_type_object(self._checker)._constructor_metaclass(seen)
+            if isinstance(candidate, AnyValue):
+                return candidate
+            if candidate.typ is type or candidate.typ == winner.typ:
+                continue
+            if winner.typ is type or self._nominal_meta_subclass(candidate, winner):
+                winner = candidate
+            elif not self._nominal_meta_subclass(winner, candidate):
+                return AnyValue(AnySource.inference)
+        seen[self.typ] = winner
+        return winner
+
+    def _nominal_meta_subclass(self, sub: TypedValue, sup: TypedValue) -> bool:
+        return any(
+            entry.tobj is not None
+            and not entry.is_virtual
+            and entry.tobj.typ == sup.typ
+            for entry in sub.get_type_object(self._checker).get_mro()
+        )
+
     def get_metaclass_call(self) -> Value | None:
         """Look up an unbound metaclass __call__ override, including inherited ones."""
-        if isinstance(self.typ, type):
-            return self._declared_metaclass_call()
-        # Synthetic classes don't yet inherit get_metaclass() from bases.
-        for entry in self.get_mro():
-            if entry.is_virtual:
-                continue
-            if entry.tobj is None:
-                return AnyValue(AnySource.inference)
-            call = entry.tobj._declared_metaclass_call()
-            if call is not None:
-                return call
-        return None
-
-    def _declared_metaclass_call(self) -> Value | None:
-        metaclass = self.get_metaclass()
+        metaclass = self._constructor_metaclass({})
         if isinstance(metaclass, AnyValue):
             return metaclass
         if metaclass.typ is type:

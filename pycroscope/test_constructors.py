@@ -50,6 +50,39 @@ class TestConstructors(TestNameCheckVisitorBase):
             Child(1)  # E: incompatible_argument
 
     @assert_passes(run_in_both_module_modes=True)
+    def test_most_derived_metaclass(self):
+        from typing_extensions import assert_type
+
+        class M(type):
+            def __call__(self, x: str) -> int:
+                return 1
+
+        class N(M):
+            def __call__(self, x: object) -> bool:
+                return True
+
+        class A(metaclass=M):
+            pass
+
+        class B(metaclass=N):
+            pass
+
+        class C(A, B):
+            pass
+
+        class D(B, A):
+            pass
+
+        class E(B, metaclass=M):
+            pass
+
+        def check() -> None:
+            assert_type(C(1), bool)
+            assert_type(D(1), bool)
+            assert_type(E(1), bool)
+            assert_type(C("ok"), bool)
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_unannotated_metaclass_return(self):
         from typing_extensions import assert_type
 
