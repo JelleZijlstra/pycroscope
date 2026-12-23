@@ -193,6 +193,15 @@ class InPredicate:
             else:
                 if not result:
                     return None
+        # Iterating over the container misses substrings and binary subsequences.
+        elif positive and isinstance(self.pattern_vals, str):
+            return value
+        elif (
+            positive
+            and isinstance(self.pattern_vals, (bytes, bytearray))
+            and not (isinstance(inner_value, TypedValue) and inner_value.typ is int)
+        ):
+            return value
         elif positive:
             acceptable_values = [
                 match

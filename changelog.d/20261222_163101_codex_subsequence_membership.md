@@ -1,0 +1,1 @@
+- Avoid narrowing substring or binary subsequence membership to individual elements.
