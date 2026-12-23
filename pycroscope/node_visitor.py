@@ -1182,10 +1182,13 @@ class ReplacingNodeVisitor(BaseNodeVisitor):
             current_statement = self.current_statement
         if current_statement is None:
             return None
+        lines_to_remove = self._whole_statement_lines(current_statement)
+        if lines_to_remove is None:
+            return None
         transformer = ReplaceNodeTransformer(current_node, new_node)
-        lines = self._lines()
-        lines_to_remove = analysis_lib.get_line_range_for_node(current_statement, lines)
-        indent = analysis_lib.get_indentation(lines[current_statement.lineno - 1])
+        indent = analysis_lib.get_indentation(
+            self._lines()[current_statement.lineno - 1]
+        )
         node = transformer.visit(current_statement)
         try:
             parent_lines = decompile(node, starting_indentation=indent).splitlines()
@@ -1201,6 +1204,12 @@ class ReplacingNodeVisitor(BaseNodeVisitor):
             current_statement = self.current_statement
         if current_statement is None:
             return None
+        lines_to_remove = self._whole_statement_lines(current_statement)
+        if lines_to_remove is None:
+            return None
+        return Replacement(lines_to_remove, [])
+
+    def _whole_statement_lines(self, current_statement: ast.stmt) -> list[int] | None:
         lines = self._lines()
         start = current_statement.lineno
         end = current_statement.end_lineno
@@ -1215,7 +1224,7 @@ class ReplacingNodeVisitor(BaseNodeVisitor):
             or lines[end - 1].encode()[end_col:].strip()
         ):
             return None
-        return Replacement(list(range(start, end + 1)), [])
+        return list(range(start, end + 1))
 
     def visit(self, node: ast.AST) -> Any:
         """Save the node if it is a statement."""

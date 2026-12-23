@@ -995,6 +995,20 @@ def capybara():
 
 
 class TestUnusedVariableComprehension(TestNameCheckVisitorBase):
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "items.append(1); return [None for i in range(10)]",
+            "if items: return [None for i in range(10)]",
+            "items.append('日本語'); return [None for i in range(10)]",
+            "if items: \\\n        return [None for i in range(10)]",
+        ],
+    )
+    def test_unused_comprehension_on_shared_line(self, line):
+        code = f"def capybara(items):\n    {line}\n"
+        self.assert_fails(ErrorCode.unused_variable, code)
+        self.assert_is_changed(code, code)
+
     @assert_passes()
     def test_comprehension(self):
         def single_unused():

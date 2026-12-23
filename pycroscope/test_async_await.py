@@ -1,6 +1,7 @@
 # static analysis: ignore
 import pytest
 
+from .error_code import ErrorCode
 from .test_name_check_visitor import TestNameCheckVisitorBase
 from .test_node_visitor import assert_passes, only_before
 from .tests import make_simple_sequence
@@ -210,6 +211,20 @@ class TestMissingAwait(TestNameCheckVisitorBase):
 
         async def f():
             asyncio.sleep(1)  # E: missing_await
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "if flag: asyncio.sleep(1)",
+            "print(flag); asyncio.sleep(1)",
+            "asyncio.sleep(1); print(flag)",
+            "asyncio.sleep(\n        1\n    ); print(flag)",
+        ],
+    )
+    def test_no_await_rewrite_on_shared_line(self, line):
+        code = f"import asyncio\nasync def f(flag):\n    {line}\n"
+        self.assert_fails(ErrorCode.missing_await, code)
+        self.assert_is_changed(code, code)
 
     def test_async_def_external_add_await(self):
         self.assert_is_changed(
