@@ -533,8 +533,11 @@ class ConditionEvaluator(ast.NodeVisitor):
         kind = "unary" if isinstance(node, ast.UnaryOp) else "boolean"
         return self.return_invalid(f"Unsupported {kind} operation", node)
 
-    visit_UnaryOp = _visit_logical_op
-    visit_BoolOp = _visit_logical_op
+    def visit_UnaryOp(self, node: ast.UnaryOp) -> ConditionReturn:
+        return self._visit_logical_op(node)
+
+    def visit_BoolOp(self, node: ast.BoolOp) -> ConditionReturn:
+        return self._visit_logical_op(node)
 
     def visit_Compare(self, node: ast.Compare) -> ConditionReturn:
         if len(node.ops) != 1:
