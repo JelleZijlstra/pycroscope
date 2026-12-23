@@ -2007,6 +2007,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     in_annotation: bool
     _treat_type_param_names_as_types: bool
     in_comprehension_body: bool
+    _skipped_operand_scope: Scope | None = None
     in_union_decomposition: bool
     import_name_to_node: dict[str, ast.Import | ast.ImportFrom]
     is_async_def: bool
@@ -2535,6 +2536,18 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     f"Cannot assign to final name {varname}",
                     ErrorCode.incompatible_assignment,
                 )
+
+        if (
+            current_scope is self._skipped_operand_scope
+            and isinstance(node, ast.Name)
+            and value is not None
+        ):
+            # Keep writes visible to subsequent reads in the skipped operand
+            # without propagating them to global or nonlocal bindings.
+            if isinstance(current_scope, FunctionScope):
+                current_scope.record_skipped_local(varname)
+                return value, current_scope.set_in_subscope(varname, value, lookup_node)
+            return value, EMPTY_ORIGIN
 
         scope_type = current_scope.scope_type
         if scope_type == ScopeType.module_scope:
@@ -10315,88 +10328,69 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     # Operations
 
     def visit_BoolOp(self, node: ast.BoolOp) -> Value:
-        # Visit an AND or OR expression.
-
-        # We want to show an error if the left operand in a BoolOp is always true,
-        # so we use constraint_from_condition.
-
-        # Within the BoolOp itself we set additional constraints: for an AND
-        # clause we know that if it is executed, all constraints to its left must
-        # be true, so we set a positive constraint; for OR it is the opposite, so
-        # we set a negative constraint.
-
         is_and = isinstance(node.op, ast.And)
-        stack = contextlib.ExitStack()
-        scopes = []
+        scope = self.scopes.current_scope()
+        binding_scope = self._containing_function_scope()
         out_constraints = []
         values = []
-        constraint = NULL_CONSTRAINT
         definite_value = None
         all_operands_definite = True
-        short_circuited = False
-        should_warn_on_short_circuit = False
-        has_reported_unreachable_operand = False
-        with stack:
+        # Each uncertain operand forks off one exit. Unwind these scopes
+        # from right to left so each join sees the effects of its entire RHS.
+        with contextlib.ExitStack() as stack:
             for i, condition in enumerate(node.values):
                 is_last = i == len(node.values) - 1
-                is_unreachable_operand = (
-                    short_circuited and should_warn_on_short_circuit
+                value, constraint = self.constraint_from_condition(
+                    condition, check_boolability=not is_last
                 )
-                if is_unreachable_operand and not has_reported_unreachable_operand:
-                    self._show_error_if_checking(
-                        condition, error_code=ErrorCode.unreachable
-                    )
-                    has_reported_unreachable_operand = True
-                scope = stack.enter_context(self.scopes.subscope())
-                scopes.append(scope)
-                if is_and:
-                    self.add_constraint(condition, constraint)
-                else:
-                    self.add_constraint(condition, constraint.invert())
-
-                if short_circuited and not should_warn_on_short_circuit:
-                    with self.catch_errors():
-                        new_value, constraint = self.constraint_from_condition(
-                            condition, check_boolability=not is_last
-                        )
-                else:
-                    new_value, constraint = self.constraint_from_condition(
-                        condition, check_boolability=not is_last
-                    )
-                new_def_val = _extract_definite_value(new_value)
-                if new_def_val is None:
-                    all_operands_definite = False
-                new_truthiness = _extract_unreachable_condition_value(new_value)
-                if is_and and new_def_val is False:
-                    definite_value = False
-                    short_circuited = True
-                    should_warn_on_short_circuit = False
-                elif not is_and and new_def_val is True:
-                    definite_value = True
-                    short_circuited = True
-                    should_warn_on_short_circuit = False
-                elif not short_circuited and (
-                    (is_and and new_truthiness is False)
-                    or (not is_and and new_truthiness is True)
-                ):
-                    short_circuited = True
-                    should_warn_on_short_circuit = True
-                if is_unreachable_operand:
-                    continue
                 out_constraints.append(constraint)
-
+                definite = _extract_definite_value(value)
+                if definite is None:
+                    all_operands_definite = False
+                elif definite is not is_and:
+                    definite_value = definite
                 if is_last:
-                    values.append(new_value)
-                elif is_and:
-                    values.append(
-                        constrain_value(new_value, FALSY_CONSTRAINT, ctx=self)
-                    )
-                else:
-                    values.append(
-                        constrain_value(new_value, TRUTHY_CONSTRAINT, ctx=self)
-                    )
+                    values.append(value)
+                    break
 
-        self.scopes.combine_subscopes(scopes)
+                # AND continues on truth, OR on falsity.
+                continuation = constraint if is_and else constraint.invert()
+                truth = definite
+                if truth is None:
+                    truth = _extract_unreachable_condition_value(value)
+                if truth is is_and:
+                    self.add_constraint(condition, continuation)
+                    continue
+                if truth is not None or value is NO_RETURN_VALUE:
+                    values.append(value)
+                    self._visit_skipped_operands(
+                        node.values[i + 1 :],
+                        continuation,
+                        is_and=is_and,
+                        warn=definite is None,
+                    )
+                    break
+
+                values.append(
+                    constrain_value(
+                        value,
+                        FALSY_CONSTRAINT if is_and else TRUTHY_CONSTRAINT,
+                        ctx=self,
+                    )
+                )
+                if isinstance(scope, FunctionScope):
+                    stack.enter_context(
+                        scope.short_circuit_scope(continuation, condition, self.state)
+                    )
+                    # A comprehension's walrus writes belong to the outer
+                    # function, which must join the same two paths.
+                    if binding_scope is not None and binding_scope is not scope:
+                        stack.enter_context(
+                            binding_scope.short_circuit_scope(
+                                NULL_CONSTRAINT, condition, self.state
+                            )
+                        )
+
         out = unite_values(*values)
         if definite_value is None and all_operands_definite:
             definite_value = is_and
@@ -10409,6 +10403,37 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             # For OR conditions, no need to add a constraint here; we'll
             # return a Union and extract_constraints() will combine them.
             return out
+
+    def _visit_skipped_operands(
+        self,
+        operands: Sequence[ast.expr],
+        continuation: AbstractConstraint,
+        *,
+        is_and: bool,
+        warn: bool,
+    ) -> None:
+        # Still visit for lexical bindings, generator detection and diagnostics.
+        # Static guards (e.g. sys.version_info) suppress errors in their tails.
+        if warn:
+            self._show_error_if_checking(operands[0], error_code=ErrorCode.unreachable)
+        current = self.scopes.current_scope()
+        binding_scope = self._containing_function_scope() or current
+        with (
+            current.subscope(),
+            (
+                binding_scope.subscope()
+                if binding_scope is not current
+                else contextlib.nullcontext()
+            ),
+            override(self, "_skipped_operand_scope", binding_scope),
+            contextlib.nullcontext() if warn else self.catch_errors(),
+        ):
+            for operand in operands:
+                self.add_constraint(operand, continuation)
+                _, constraint = self.constraint_from_condition(
+                    operand, check_boolability=operand is not operands[-1]
+                )
+                continuation = constraint if is_and else constraint.invert()
 
     def _composite_from_possible_constraint(self, node: ast.AST) -> Composite:
         if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)):
