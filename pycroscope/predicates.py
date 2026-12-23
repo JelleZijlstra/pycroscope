@@ -13,7 +13,7 @@ from math import comb
 from typing_extensions import assert_never
 
 from .boolability import Boolability, get_boolability
-from .relations import Relation
+from .relations import Relation, is_subtype
 from .safe import safe_issubclass
 from .value import (
     NO_RETURN_VALUE,
@@ -169,6 +169,24 @@ class EqualsPredicate:
                             if val is not self.pattern_val
                         ]
                     )
+        return value
+
+
+@dataclass
+class IsNonePredicate:
+    """Narrow by singleton identity with None, using bounds for type variables."""
+
+    ctx: CanAssignContext
+
+    def __call__(self, value: Value, positive: bool) -> Value | None:
+        fallback = replace_fallback(value)
+        if isinstance(fallback, KnownValue):
+            return value if (fallback.val is None) == positive else None
+        none = KnownValue(None)
+        if positive:
+            return none if fallback.is_assignable(none, self.ctx) else None
+        if is_subtype(none, fallback, self.ctx):
+            return None
         return value
 
 

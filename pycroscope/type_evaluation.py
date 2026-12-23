@@ -577,6 +577,8 @@ class ConditionEvaluator(ast.NodeVisitor):
         return self.return_invalid("Unsupported comparison operator", node)
 
     def visit_BoolOp(self, node: ast.BoolOp) -> ConditionReturn:
+        if not isinstance(node.op, (ast.And, ast.Or)):
+            return self.return_invalid("Unsupported boolean operation", node)
         if self.validation_mode:
             for operand in node.values:
                 self.visit(operand)

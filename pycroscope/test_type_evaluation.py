@@ -1,4 +1,5 @@
 # static analysis: ignore
+import ast
 import sys
 
 from .extensions import is_keyword, is_of_type, is_positional, is_provided, show_error
@@ -807,6 +808,21 @@ class TestBoolOp(TestNameCheckVisitorBase):
 
 
 class TestValidation(TestNameCheckVisitorBase):
+    @skip_if(not hasattr(ast, "Coalesce"))
+    def test_unsupported_coalesce(self):
+        self.assert_passes(
+            """
+            from pycroscope.extensions import evaluated
+
+            @evaluated
+            def bad_evaluator(a: int, b: str):
+                if (a == 1) ?? (b == "x"):  # E: bad_evaluator
+                    return str
+                return int
+            """,
+            run_in_both_module_modes=True,
+        )
+
     @assert_passes()
     def test_bad(self):
         import sys

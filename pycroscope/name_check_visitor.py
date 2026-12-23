@@ -149,7 +149,7 @@ from .options import (
     add_arguments,
 )
 from .patma import PatmaVisitor
-from .predicates import EqualsPredicate, InPredicate
+from .predicates import EqualsPredicate, InPredicate, IsNonePredicate
 from .reexport import ImplicitReexportTracker
 from .relations import (
     Relation,
@@ -378,6 +378,7 @@ if sys.version_info >= (3, 14):
 _UNSET = object()
 
 _AST_TYPE_ALIAS = getattr(ast, "TypeAlias", None)
+_AST_COALESCE = getattr(ast, "Coalesce", None)
 
 _TValueResult = TypeVar("_TValueResult")
 
@@ -10314,7 +10315,38 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
 
     # Operations
 
+    def _visit_coalesce(self, node: ast.BoolOp) -> Value:
+        values: list[Value] = []
+        exits: list[SubScope] = []
+        # The continuing path has seen only None, not just falsy values.
+        with self.scopes.subscope() as remaining:
+            for i, operand in enumerate(node.values):
+                item = self.composite_from_node(operand)
+                if i == len(node.values) - 1:
+                    values.append(item.value)
+                    break
+                is_none = Constraint(
+                    item.varname, ConstraintType.predicate, True, IsNonePredicate(self)
+                )
+                if constrain_value(item.value, is_none, ctx=self) is NO_RETURN_VALUE:
+                    values.append(item.value)
+                    self._record_skipped_scope_effects(node.values[i + 1 :])
+                    self._annotate_skipped_subtree(node.values[i + 1 :])
+                    break
+                selected = constrain_value(item.value, is_none.invert(), ctx=self)
+                if selected is not NO_RETURN_VALUE:
+                    values.append(selected)
+                    with self.scopes.subscope() as stop:
+                        self.add_constraint(operand, is_none.invert())
+                    exits.append(stop)
+                self.add_constraint(operand, is_none)
+        self.scopes.combine_subscopes([*exits, remaining])
+        return unite_values(*values, ctx=self)
+
     def visit_BoolOp(self, node: ast.BoolOp) -> Value:
+        if _AST_COALESCE is not None and isinstance(node.op, _AST_COALESCE):
+            return self._visit_coalesce(node)
+
         # Visit an AND or OR expression.
 
         # We want to show an error if the left operand in a BoolOp is always true,
@@ -11925,6 +11957,31 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             else_val = self.visit(node.orelse)
         self.scopes.combine_subscopes([if_scope, else_scope])
         return unite_values(then_val, else_val)
+
+    def _record_skipped_scope_effects(self, nodes: Iterable[ast.AST]) -> None:
+        if not self._is_collecting():
+            return
+        scope: Scope | None = self.scopes.current_scope()
+        while isinstance(scope, FunctionScope) and isinstance(
+            scope.scope_node,
+            (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp),
+        ):
+            scope = scope.parent_scope
+        if not isinstance(scope, FunctionScope):
+            return
+        todo = list(nodes)
+        while todo:
+            part = todo.pop()
+            if isinstance(part, ast.Lambda):
+                # Defaults run in the containing scope but the body has its own scope.
+                todo.append(part.args)
+                continue
+            if isinstance(part, ast.NamedExpr) and isinstance(part.target, ast.Name):
+                scope.record_skipped_local(part.target.id)
+            elif isinstance(part, (ast.Yield, ast.YieldFrom)):
+                # A skipped yield still makes the containing function a generator.
+                self.is_generator = True
+            todo.extend(ast.iter_child_nodes(part))
 
     def _annotate_skipped_subtree(self, nodes: Iterable[ast.AST]) -> None:
         if not self.annotate:

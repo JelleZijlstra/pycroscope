@@ -1142,6 +1142,9 @@ class ModuleScope(Scope):
         )
 
 
+_SKIPPED_LOCAL = MultiValuedValue([UNINITIALIZED_VALUE])
+
+
 class FunctionScope(Scope):
     """Keeps track of the local variables of a single function.
 
@@ -1385,6 +1388,13 @@ class FunctionScope(Scope):
         if not out:
             return EMPTY_ORIGIN
         return frozenset(out)
+
+    def record_skipped_local(self, name: str) -> None:
+        # A lexical binding shadows an outer name, even if its assignment never runs.
+        # The fallback must not be the bare UNINITIALIZED_VALUE (which searches
+        # the parent scope). Do not change a global or nonlocal reference.
+        if self.referencing_value_vars[name] is UNINITIALIZED_VALUE:
+            self.referencing_value_vars[name] = _SKIPPED_LOCAL
 
     def set(
         self, varname: Varname, value: Value, node: Node, state: VisitorState
@@ -1637,7 +1647,10 @@ class FunctionScope(Scope):
         # instead use an empty constraint to point to the parent scope.
         should_use_unconstrained = (
             isinstance(ctx.varname, CompositeVariable)
-            or (ctx.varname not in self.name_to_all_definition_nodes)
+            or (
+                ctx.varname not in self.name_to_all_definition_nodes
+                and self.referencing_value_vars.get(ctx.varname) is not _SKIPPED_LOCAL
+            )
             or isinstance(self.referencing_value_vars[ctx.varname], ReferencingValue)
         )
         values = [
@@ -1672,6 +1685,7 @@ class FunctionScope(Scope):
     def __contains__(self, varname: Varname) -> bool:
         return (
             varname in self.name_to_all_definition_nodes
+            or self.referencing_value_vars.get(varname) is _SKIPPED_LOCAL
             or varname in self.declared_types
         )
 

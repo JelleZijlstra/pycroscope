@@ -1,0 +1,1 @@
+- Add initial support for Python 3.16’s None-coalescing operator (`??`), including type narrowing and short-circuit scope analysis.
