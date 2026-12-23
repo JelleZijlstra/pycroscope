@@ -1311,6 +1311,75 @@ class TestOverload(TestNameCheckVisitorBase):
         def capybara(v: bool):
             assert_type(overloaded(v), Literal["a", "b"])
 
+    @assert_passes(run_in_both_module_modes=True)
+    def test_overload_with_bounded_typevar_and_union(self):
+        from typing import TypeVar, overload
+
+        from typing_extensions import assert_type
+
+        T = TypeVar("T", bound=int)
+
+        @overload
+        def f(x: T) -> T: ...
+
+        @overload
+        def f(x: str) -> str: ...
+
+        def f(x: int | str) -> int | str:
+            return x
+
+        def check(x: int | str, y: bool | str, bad: int | bytes) -> None:
+            assert_type(f(x), int | str)
+            assert_type(f(x=y), bool | str)
+            f(bad)  # E: incompatible_argument
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_overload_with_union_alias(self):
+        from typing import TypeAlias, overload
+
+        from typing_extensions import assert_type
+
+        U: TypeAlias = int | str
+        Bad: TypeAlias = int | bytes
+
+        @overload
+        def f(x: int) -> int: ...
+
+        @overload
+        def f(x: str) -> str: ...
+
+        def f(x: int | str) -> int | str:
+            return x
+
+        def check(x: U, bad: Bad) -> None:
+            assert_type(f(x), int | str)
+            f(bad)  # E: incompatible_argument
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_constrained_typevar_with_union_alias(self):
+        from typing import TypeAlias, TypeVar, overload
+
+        from typing_extensions import assert_type
+
+        T = TypeVar("T", int, str)
+        U: TypeAlias = int | str
+
+        def identity(x: T) -> T:
+            return x
+
+        @overload
+        def pair(x: T, y: T) -> T: ...
+
+        @overload
+        def pair(x: bytes, y: bytes) -> bytes: ...
+
+        def pair(x, y):
+            return x
+
+        def check(x: U, y: int | bytes) -> None:
+            assert_type(identity(x), int | str)
+            pair(x, y)  # E: incompatible_argument
+
     @assert_passes()
     def test_overloaded_stub_implementation_missing_return(self):
         from typing import overload
