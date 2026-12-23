@@ -116,6 +116,7 @@ from .value import (
     ClassKey,
     ClassOwner,
     CustomCheckExtension,
+    DeferredTypeAlias,
     DictIncompleteValue,
     Extension,
     GenericValue,
@@ -245,6 +246,10 @@ class AnnotationVisitor(ErrorContext, CanAssignContext, Protocol):
     def get_type_alias_cache(self) -> dict[object, TypeAlias]:
         raise NotImplementedError
 
+    def get_type_alias_source(self, key: object) -> TypeAlias | None: ...
+
+    def is_collecting_type_alias_source(self, key: object) -> bool: ...
+
 
 def _annotation_evaluation_key(obj: object) -> object:
     if isinstance(obj, str):
@@ -281,6 +286,8 @@ class Context:
     _invalid_self_nodes: set[int] = field(default_factory=set, init=False)
     visitor: AnnotationVisitor | None = field(default=None, kw_only=True)
     can_assign_ctx: CanAssignContext | None = field(default=None, kw_only=True)
+    # Runtime signatures may be built without the annotation visitor.
+    alias_source_context: CanAssignContext | None = field(default=None, kw_only=True)
     active_type_params: ActiveTypeParams = field(
         default_factory=ActiveTypeParams, kw_only=True
     )
@@ -837,6 +844,37 @@ def _intersection_value_from_members(members: Sequence[Value]) -> IntersectionVa
     return IntersectionValue(tuple(flattened_members))
 
 
+@runtime_checkable
+class _AliasSourceProvider(Protocol):
+    def get_type_alias_source(self, key: object) -> TypeAlias | None: ...
+
+
+def _runtime_alias_rhs(alias: Any, ctx: Context) -> Value:
+    try:
+        raw = alias.__value__
+    except TypeError as exc:
+        # The alias can legally use a generic that exists only in stubs.
+        # Look up the checked RHS at evaluation time, not at signature creation.
+        if ctx.visitor is not None:
+            source = ctx.visitor.get_type_alias_source(alias)
+        else:
+            provider = ctx.alias_source_context or ctx.can_assign_ctx
+            source = (
+                provider.get_type_alias_source(alias)
+                if isinstance(provider, _AliasSourceProvider)
+                else None
+            )
+        if source is not None:
+            return source.get_value()
+        if ctx.visitor is not None and ctx.visitor.is_collecting_type_alias_source(
+            alias
+        ):
+            raise DeferredTypeAlias from exc
+        ctx.show_error(f"Cannot evaluate type alias {alias.__name__}: {exc}")
+        return AnyValue(AnySource.error)
+    return type_from_runtime(raw, ctx=ctx)
+
+
 def _type_from_runtime(val: Any, ctx: Context) -> Value:
     return ctx.evaluate_runtime_annotation(
         val,
@@ -931,7 +969,7 @@ def _type_from_runtime_inner(val: Any, ctx: Context) -> Value:
         alias = ctx.get_type_alias(
             val,
             lambda: _evaluate_with_active_type_params(
-                lambda: type_from_runtime(val.__value__, ctx=ctx), type_params, ctx
+                lambda: _runtime_alias_rhs(val, ctx), type_params, ctx
             ),
             lambda: type_params,
         )
@@ -3065,9 +3103,7 @@ def _type_from_subscripted_value(
         alias = ctx.get_type_alias(
             root,
             lambda: _evaluate_with_active_type_params(
-                lambda: type_from_runtime(alias_object.__value__, ctx=ctx),
-                type_params,
-                ctx,
+                lambda: _runtime_alias_rhs(alias_object, ctx), type_params, ctx
             ),
             lambda: type_params,
         )
@@ -4044,9 +4080,7 @@ def _value_of_origin_args(
         alias = ctx.get_type_alias(
             val,
             lambda: _evaluate_with_active_type_params(
-                lambda: type_from_runtime(alias_object.__value__, ctx=ctx),
-                type_params,
-                ctx,
+                lambda: _runtime_alias_rhs(alias_object, ctx), type_params, ctx
             ),
             lambda: type_params,
         )

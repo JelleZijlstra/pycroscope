@@ -2193,6 +2193,16 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     def get_type_alias_cache(self) -> dict[object, TypeAlias]:
         return self.checker.get_type_alias_cache()
 
+    def get_type_alias_source(self, key: object) -> TypeAlias | None:
+        return self.checker.get_type_alias_source(key)
+
+    def is_collecting_type_alias_source(self, key: object) -> bool:
+        return (
+            self._is_collecting()
+            and self.module is not None
+            and safe_getattr(key, "__module__", None) == self.module.__name__
+        )
+
     def record_any_used(self) -> None:
         """Record that Any was used to secure a match."""
         pass
@@ -13451,7 +13461,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             else:
                 alias_obj = None
             type_param_values = []
-            if self._is_checking():
+            if self._is_checking() or alias_obj is not None:
                 if self._type_alias_has_unguarded_cycle(name):
                     self._show_error_if_checking(
                         node,
@@ -13487,14 +13497,22 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                             node.type_params,
                             legacy_allowed_identities=allowed_legacy_identities,
                         )
-                        with self.scopes.add_scope(
-                            ScopeType.annotation_scope,
-                            scope_node=node,
-                            scope_object=alias_obj,
+                        with (
+                            self.scopes.add_scope(
+                                ScopeType.annotation_scope,
+                                scope_node=node,
+                                scope_object=alias_obj,
+                            ),
+                            override(self, "in_annotation", True),
+                            override(self, "in_type_alias_definition", True),
                         ):
                             value = self.visit(node.value)
                     else:
-                        value = self.visit(node.value)
+                        with (
+                            override(self, "in_annotation", True),
+                            override(self, "in_type_alias_definition", True),
+                        ):
+                            value = self.visit(node.value)
                 if _value_contains_self(value):
                     self._show_error_if_checking(
                         node.value,
@@ -13503,23 +13521,26 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     )
             else:
                 value = None
-            if alias_obj is None:
-                if value is None:
-                    alias_val = AnyValue(AnySource.inference)
+            if value is not None:
+                source = TypeAlias(
+                    lambda: type_from_value(value, self, node),
+                    lambda: tuple(type_param_values),
+                )
+                if alias_obj is not None:
+                    self.checker.type_alias_sources[alias_obj] = source
                 else:
                     alias_root = TypeAliasValue(
                         name,
                         self.module.__name__ if self.module is not None else "",
-                        TypeAlias(
-                            lambda: type_from_value(value, self, node),
-                            lambda: tuple(type_param_values),
-                        ),
+                        source,
                     )
                     alias_val = SyntheticTypeFormValue(
                         alias_root,
                         _runtime_value_for_pep695_alias(alias_root, alias_obj),
                         node.value,
                     )
+            elif alias_obj is None:
+                alias_val = AnyValue(AnySource.inference)
             set_value, _ = self._set_name_in_scope(name, node, alias_val)
             return set_value
 
