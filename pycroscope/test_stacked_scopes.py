@@ -909,6 +909,23 @@ def capybara():
 """,
         )
 
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "y = 3; items.append(1)",
+            "items.append(1); y = 3",
+            "y: int = 3; items.append(1)",
+            "if items: y = 3",
+            "y = (\n        3\n    ); items.append(1)",
+            "y = '日本語'; pass",
+            "if items: \\\n        y = 3",
+        ],
+    )
+    def test_unused_on_shared_line(self, line):
+        code = f"def capybara(items):\n    {line}\n    return len(items)\n"
+        self.assert_fails(ErrorCode.unused_variable, code)
+        self.assert_is_changed(code, code)
+
     @assert_passes()
     def test_unused_then_used(self):
         def capybara():

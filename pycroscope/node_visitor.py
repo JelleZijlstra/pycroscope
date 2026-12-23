@@ -1202,8 +1202,20 @@ class ReplacingNodeVisitor(BaseNodeVisitor):
         if current_statement is None:
             return None
         lines = self._lines()
-        lines_to_remove = analysis_lib.get_line_range_for_node(current_statement, lines)
-        return Replacement(lines_to_remove, [])
+        start = current_statement.lineno
+        end = current_statement.end_lineno
+        end_col = current_statement.end_col_offset
+        if end is None or end_col is None:
+            return None
+        # Replacements delete whole lines. Don't erase a neighboring statement
+        # or the header of a one-line suite. AST columns are UTF-8 byte offsets.
+        if (
+            (start > 1 and lines[start - 2].rstrip().endswith("\\"))
+            or lines[start - 1].encode()[: current_statement.col_offset].strip()
+            or lines[end - 1].encode()[end_col:].strip()
+        ):
+            return None
+        return Replacement(list(range(start, end + 1)), [])
 
     def visit(self, node: ast.AST) -> Any:
         """Save the node if it is a statement."""
