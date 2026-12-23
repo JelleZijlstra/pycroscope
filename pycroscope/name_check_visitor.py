@@ -12013,6 +12013,16 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         return value
 
     # Assignments
+    def _containing_function_scope(self) -> FunctionScope | None:
+        # Walrus targets in a comprehension bind in the containing scope.
+        scope: Scope | None = self.scopes.current_scope()
+        while isinstance(scope, FunctionScope) and isinstance(
+            scope.scope_node,
+            (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp),
+        ):
+            scope = scope.parent_scope
+        return scope if isinstance(scope, FunctionScope) else None
+
     def visit_NamedExpr(self, node: ast.NamedExpr) -> Value:
         composite = self.composite_from_walrus(node)
         return composite.value
