@@ -149,7 +149,7 @@ from .options import (
     add_arguments,
 )
 from .patma import PatmaVisitor
-from .predicates import EqualsPredicate, InPredicate, IsNonePredicate
+from .predicates import EqualsPredicate, InPredicate
 from .reexport import ImplicitReexportTracker
 from .relations import (
     Relation,
@@ -10326,7 +10326,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     values.append(item.value)
                     break
                 is_none = Constraint(
-                    item.varname, ConstraintType.predicate, True, IsNonePredicate(self)
+                    item.varname, ConstraintType.intersect_with, True, KnownValue(None)
                 )
                 if constrain_value(item.value, is_none, ctx=self) is NO_RETURN_VALUE:
                     values.append(item.value)

@@ -525,12 +525,16 @@ class ConditionEvaluator(ast.NodeVisitor):
                 condition=condition,
             )
 
-    def visit_UnaryOp(self, node: ast.UnaryOp) -> ConditionReturn:
-        if isinstance(node.op, ast.Not):
-            ret = self.visit(node.operand)
-            return ret.reverse()
-        else:
-            return self.return_invalid("Unsupported unary operation", node)
+    def _visit_logical_op(self, node: ast.UnaryOp | ast.BoolOp) -> ConditionReturn:
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return self.visit(node.operand).reverse()
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, (ast.And, ast.Or)):
+            return self._visit_and_or(node)
+        kind = "unary" if isinstance(node, ast.UnaryOp) else "boolean"
+        return self.return_invalid(f"Unsupported {kind} operation", node)
+
+    visit_UnaryOp = _visit_logical_op
+    visit_BoolOp = _visit_logical_op
 
     def visit_Compare(self, node: ast.Compare) -> ConditionReturn:
         if len(node.ops) != 1:
@@ -576,9 +580,7 @@ class ConditionEvaluator(ast.NodeVisitor):
 
         return self.return_invalid("Unsupported comparison operator", node)
 
-    def visit_BoolOp(self, node: ast.BoolOp) -> ConditionReturn:
-        if not isinstance(node.op, (ast.And, ast.Or)):
-            return self.return_invalid("Unsupported boolean operation", node)
+    def _visit_and_or(self, node: ast.BoolOp) -> ConditionReturn:
         if self.validation_mode:
             for operand in node.values:
                 self.visit(operand)

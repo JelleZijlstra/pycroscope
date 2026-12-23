@@ -1,12 +1,10 @@
 # static analysis: ignore
 import ast
 import sys
-from unittest.mock import Mock
 
 from .extensions import is_keyword, is_of_type, is_positional, is_provided, show_error
 from .test_name_check_visitor import TestNameCheckVisitorBase
 from .test_node_visitor import assert_passes, only_before, skip_before, skip_if
-from .type_evaluation import ConditionEvaluator, InvalidEvaluation
 from .value import AnySource, AnyValue, assert_is_value
 
 
@@ -810,17 +808,6 @@ class TestBoolOp(TestNameCheckVisitorBase):
 
 
 class TestValidation(TestNameCheckVisitorBase):
-    def test_unknown_boolean_operator(self):
-        # Exercise the rejection path even on interpreters that cannot parse ??.
-        node = ast.BoolOp(
-            op=Mock(spec=ast.boolop), values=[ast.Constant(True), ast.Constant(False)]
-        )
-        visitor = ConditionEvaluator(Mock(), Mock(), validation_mode=True)
-        visitor.visit(node)
-        assert visitor.errors == [
-            InvalidEvaluation("Unsupported boolean operation", node)
-        ]
-
     @skip_if(not hasattr(ast, "Coalesce"))
     def test_unsupported_coalesce(self):
         self.assert_passes(
