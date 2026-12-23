@@ -104,6 +104,7 @@ from .value import (
     SubclassValue,
     SyntheticClassObjectValue,
     SyntheticModuleValue,
+    TypeAliasValue,
     TypedDictValue,
     TypedValue,
     TypeFormValue,
@@ -729,10 +730,18 @@ def _mark_ellipsis_style_any_tail_parameters(
     return marked
 
 
+def _argument_for_decomposition(value: Value) -> Value:
+    value = unannotate(value)
+    if isinstance(value, TypeAliasValue):
+        return replace_fallback(value)
+    return value
+
+
 def _has_decomposable_argument(args: Sequence[Argument]) -> bool:
     for composite, _ in args:
         value = unannotate(composite.value)
-        if isinstance(value, MultiValuedValue):
+        # Delay resolving aliases until a signature needs the members.
+        if isinstance(value, (MultiValuedValue, TypeAliasValue)):
             return True
         if value.decompose() is not None:
             return True
@@ -937,7 +946,7 @@ class Signature:
                 for subval in annotation.walk_values()
             ):
                 continue
-            value = unannotate(composite.value)
+            value = _argument_for_decomposition(composite.value)
             members = list(flatten_values(value, unwrap_annotated=True))
             if len(members) <= 1:
                 continue
@@ -1714,7 +1723,7 @@ class Signature:
                 if param_name == self._return_key:
                     continue
                 param = inference_signature.parameters[param_name]
-                argument = bound_args[param_name][1]
+                position, argument = bound_args[param_name]
                 if self.self_param is not None and param_name == next(
                     iter(self.parameters)
                 ):
@@ -1723,8 +1732,13 @@ class Signature:
                             param.annotation, argument.value
                         )
                     )
+                # Infer from the members that match this overload. The check
+                # after substitution passes any remainder to the next overload.
                 bounds_map, _, _ = self._check_param_type_compatibility(
-                    param, argument, ctx
+                    param,
+                    argument,
+                    ctx,
+                    is_overload=is_overload and position is not None,
                 )
                 if bounds_map is None:
                     return self.get_default_return()
@@ -3460,7 +3474,7 @@ MappingValue, KParam, VParam = _make_mapping_value()
 def decompose_union(
     expected_type: Value, parent_value: Value, ctx: CanAssignContext
 ) -> tuple[BoundsMap, bool, Value] | None:
-    value = unannotate(parent_value)
+    value = _argument_for_decomposition(parent_value)
     if not isinstance(value, MultiValuedValue):
         decomposed = value.decompose()
         if decomposed is not None:
@@ -3479,11 +3493,9 @@ def decompose_union(
                 if subval_used_any:
                     union_used_any = True
                 bounds_maps.append(can_assign)
-        if bounds_maps:
+        # Members can work separately but have no common TypeVar solution.
+        if bounds_maps and remaining_values:
             bounds_map = unify_bounds_maps(bounds_maps)
-            assert (
-                remaining_values
-            ), f"all union members matched between {expected_type} and {parent_value}"
             return bounds_map, union_used_any, unite_values(*remaining_values)
     return None
 
