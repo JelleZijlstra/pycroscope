@@ -1039,8 +1039,6 @@ def _sequence_impl(typ: type, ctx: CallContext) -> ImplReturn:
     if iterable is NO_ARG_SENTINEL:
         return ImplReturn(KnownValue(typ()))
 
-    ctx.visitor.consume_generator(iterable)
-
     def inner(iterable: Value) -> Value:
         cvi = concrete_values_from_iterable(iterable, ctx.visitor)
         if isinstance(cvi, CanAssignError):
@@ -2576,18 +2574,6 @@ def _len_impl(ctx: CallContext) -> ImplReturn:
     else:
         constraint = PredicateProvider(varname, len_of_value, len_transformer)
     return ImplReturn(len_of_value(ctx.vars["obj"]), constraint)
-
-
-def _builtin_any_impl(ctx: CallContext) -> ImplReturn:
-    constraint = ctx.visitor.consume_generator(next(iter(ctx.vars.values())))
-    return ImplReturn(ctx.inferred_return_value, constraint=constraint)
-
-
-def _next_impl(ctx: CallContext) -> ImplReturn:
-    constraint = ctx.visitor.consume_generator(next(iter(ctx.vars.values())))
-    if len(ctx.vars) == 1:
-        return ImplReturn(ctx.inferred_return_value, no_return_unless=constraint)
-    return ImplReturn(ctx.inferred_return_value)
 
 
 def _bool_impl(ctx: CallContext) -> Value:
@@ -4420,8 +4406,6 @@ _REGEX_CALLABLES = (
 DEFAULT_ARGSPECS_WITH_CACHE_CALLABLES = {
     **{callable: _re_impl_with_pattern for callable in _REGEX_CALLABLES},
     replace: _dataclass_replace_impl,
-    any: _builtin_any_impl,
-    next: _next_impl,
 }
 
 

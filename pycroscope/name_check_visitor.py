@@ -213,7 +213,6 @@ from .stacked_scopes import (
     ConstraintType,
     EquivalentConstraint,
     FunctionScope,
-    GeneratorAssignment,
     ModuleScope,
     OrConstraint,
     PredicateProvider,
@@ -9794,7 +9793,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         stack: contextlib.ExitStack | None = None,
     ) -> None:
         if iterable_type is None:
-            iterable_type, _ = self._member_value_of_iterator(
+            iterable_type = self._member_value_of_iterator(
                 node.iter, bool(node.is_async)
             )
         if isinstance(iterable_type, Value):
@@ -9842,7 +9841,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     ) -> Value:
         # the iteree of the first generator is executed in the enclosing scope
         is_async = bool(node.generators[0].is_async)
-        iterable_type, _ = self._member_value_of_iterator(
+        iterable_type = self._member_value_of_iterator(
             node.generators[0].iter, is_async
         )
         if self.state == VisitorState.collect_names:
@@ -9923,24 +9922,6 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                         self.node_context.contexts.pop()
                     return SequenceValue(typ, elts)
 
-        if isinstance(node, ast.GeneratorExp):
-            binding = self._containing_function_scope()
-            if binding is not None:
-                # The first iterable was already evaluated. Save the body's
-                # writes both at a yield and after joining the zero-item path.
-                with (
-                    binding.subscope() as consumed,
-                    override(self, "_skipped_scope", binding),
-                ):
-                    with contextlib.ExitStack() as stack:
-                        result = self._visit_comprehension_clauses(
-                            node, typ, iterable_type, stack
-                        )
-                        yielded = dict(binding.name_to_current_definition_nodes)
-                return annotate_value(
-                    result, binding.generator_assignments(consumed, yielded)
-                )
-
         with contextlib.ExitStack() as stack:
             return self._visit_comprehension_clauses(node, typ, iterable_type, stack)
 
@@ -9961,7 +9942,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 self.visit_comprehension(
                     generator,
                     iterable_type=iterable_type if i == 0 else None,
-                    stack=stack,
+                    stack=None if isinstance(node, ast.GeneratorExp) else stack,
                 )
             finally:
                 self.node_context.contexts.pop()
@@ -11561,7 +11542,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         self._set_name_in_scope(LEAVES_LOOP, node, AnyValue(AnySource.marker))
 
     def visit_For(self, node: ast.For | ast.AsyncFor) -> None:
-        iterated_value, on_yield = self._member_value_of_iterator(
+        iterated_value = self._member_value_of_iterator(
             node.iter, is_async=isinstance(node, ast.AsyncFor)
         )
         if not isinstance(iterated_value, Value) and not iterated_value:
@@ -11587,7 +11568,6 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             )
         with self.scopes.subscope() as body_scope:
             with self.scopes.loop_scope():
-                self.add_constraint(node, on_yield)
                 with override(self, "being_assigned", iterated_value):
                     # assume that node.target is not affected by variable assignments in the body
                     # one could write some contortion like
@@ -11604,7 +11584,6 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         # phase
         if self.state == VisitorState.collect_names:
             with self.scopes.subscope():
-                self.add_constraint((node, 2), on_yield)
                 with override(self, "being_assigned", iterated_value):
                     self.visit(node.target)
                 self._generic_visit_list(node.body)
@@ -11680,22 +11659,16 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             self._generic_visit_list(orelse)
         self.scopes.combine_subscopes([body_scope, else_scope])
 
-    def consume_generator(self, value: Value) -> AbstractConstraint:
-        if not isinstance(value, AnnotatedValue):
-            return NULL_CONSTRAINT
-        binding = self._containing_function_scope()
-        if binding is None:
-            return NULL_CONSTRAINT
-        return AndConstraint.make(
-            binding.consume_generator(assignment)
-            for assignment in value.get_metadata_of_type(GeneratorAssignment)
-            if assignment.scope_node is binding.scope_node
-        )
-
     def _member_value_of_iterator(
         self, node: ast.AST, is_async: bool = False
-    ) -> tuple[Value | Sequence[Value], AbstractConstraint]:
-        """Return the element type or exact elements, and facts true on a yield."""
+    ) -> Value | Sequence[Value]:
+        """Analyze an iterator AST node.
+
+        Returns a tuple of two values:
+        - A Value object representing a member of the iterator.
+        - The number of elements in the iterator, or None if the number is unknown.
+
+        """
         composite = self.composite_from_node(node)
         if is_async:
             value = is_async_iterable(composite.value, self)
@@ -11706,10 +11679,9 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                     ErrorCode.unsupported_operation,
                     detail=str(value),
                 )
-                return AnyValue(AnySource.error), NULL_CONSTRAINT
-            return value, NULL_CONSTRAINT
+                return AnyValue(AnySource.error)
+            return value
         iterated = composite.value
-        on_yield = self.consume_generator(iterated)
         result = concrete_values_from_iterable(iterated, self)
         if isinstance(result, CanAssignError):
             self._show_error_if_checking(
@@ -11718,8 +11690,8 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 ErrorCode.unsupported_operation,
                 detail=str(result),
             )
-            return AnyValue(AnySource.error), NULL_CONSTRAINT
-        return result, on_yield
+            return AnyValue(AnySource.error)
+        return result
 
     def visit_With(self, node: ast.With) -> None:
         if len(node.items) == 1:
