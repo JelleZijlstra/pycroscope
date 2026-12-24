@@ -10548,10 +10548,13 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 truth = definite
                 if truth is None:
                     truth = _extract_unreachable_condition_value(result)
-                if truth is None:
-                    truth = _literal_comparison(previous.value, op, rhs.value)
-                    if truth is not None:
-                        result = KnownValue(truth)
+                if truth is None and result is not NO_RETURN_VALUE:
+                    known = self._evaluate_chained_comparison(
+                        previous.value, op, rhs.value
+                    )
+                    if known is not None:
+                        result = known
+                        truth = _extract_unreachable_condition_value(result)
                 if truth is True:
                     self.add_constraint(rhs_node, constraint)
                 elif truth is False or result is NO_RETURN_VALUE:
@@ -10571,6 +10574,37 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         return annotate_with_constraint(
             unite_values(*results), AndConstraint.make(constraints)
         )
+
+    def _evaluate_chained_comparison(
+        self, lhs: Value, op: ast.cmpop, rhs: Value
+    ) -> KnownValue | None:
+        lhs = unannotate(lhs)
+        rhs = unannotate(rhs)
+        if not isinstance(lhs, KnownValue) or not isinstance(rhs, KnownValue):
+            return None
+        if isinstance(op, (ast.Is, ast.IsNot)):
+            # Identity of inferred literals can depend on interning.
+            if lhs.val is not None and rhs.val is not None:
+                return None
+        else:
+            _, method, _, reflected = BINARY_OPERATION_TO_DESCRIPTION_AND_METHOD[
+                type(op)
+            ]
+            disabled = self.options.get_value_for(DisallowCallsToDunders)
+            if method in disabled or (reflected is not None and reflected in disabled):
+                return None
+            if isinstance(op, (ast.In, ast.NotIn)) and not safe_hasattr(
+                type(rhs.val), method
+            ):
+                # Don't consume an iterator via the membership fallback.
+                return None
+        # Use the operator so Python handles reflected methods and
+        # NotImplemented, and preserve non-boolean comparison results.
+        compare, _, _ = COMPARATOR_TO_OPERATOR[type(op)]
+        try:
+            return KnownValue(compare(lhs.val, rhs.val))
+        except Exception:
+            return None
 
     def check_for_unsafe_comparison(
         self, op: ast.cmpop, lhs: Value, rhs: Value, parent_node: ast.AST
@@ -18516,24 +18550,6 @@ def _extract_unreachable_condition_value(val: Value) -> bool | None:
         return True
     if boolability.is_safely_false():
         return False
-    return None
-
-
-def _literal_comparison(lhs: Value, op: ast.cmpop, rhs: Value) -> bool | None:
-    # Comparison dunders generally return bool even for two literals. Only
-    # evaluate operations on exact builtins, never user-defined dunders.
-    lhs = unannotate(lhs)
-    rhs = unannotate(rhs)
-    if isinstance(lhs, KnownValue) and isinstance(rhs, KnownValue):
-        if isinstance(op, (ast.Is, ast.IsNot)):
-            if lhs.val is None or rhs.val is None:
-                return (lhs.val is rhs.val) == isinstance(op, ast.Is)
-        elif (
-            type(lhs.val) is type(rhs.val)
-            and type(lhs.val) in (int, bool, str, bytes, float)
-            and not isinstance(op, (ast.In, ast.NotIn))
-        ):
-            return COMPARATOR_TO_OPERATOR[type(op)][0](lhs.val, rhs.val)
     return None
 
 
