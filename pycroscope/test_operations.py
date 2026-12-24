@@ -438,6 +438,45 @@ class TestAugAssign(TestNameCheckVisitorBase):
 
 
 class TestCompare(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_chained_assignments(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(n: int):
+            x = 0
+            2 < 1 < (x := 3)
+            assert_type(x, Literal[0])
+            0 < 1 < (x := 4)
+            assert_type(x, Literal[4])
+            n < (y := 1) < (x := 5)
+            assert_type(y, Literal[1])
+            assert_type(x, Literal[4, 5])
+            n < 1 < (z := 3)
+            print(z)  # E: possibly_undefined_name
+
+    @assert_passes(
+        run_in_both_module_modes=True, settings={ErrorCode.unreachable: True}
+    )
+    def test_skipped_comparison(self):
+        import sys
+
+        from typing_extensions import Never
+
+        def fail() -> Never:
+            raise RuntimeError
+
+        def f(n: int) -> int:
+            n < 1 < fail()
+            3 < 2 < (x := 1)  # E: unreachable
+            print(x)  # E: undefined_name
+            sys.version_info < (0, 0) < missing
+            return n
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_chained_narrowing(self):
+        def f(x: str | None):
+            None is not x == x.upper()
+
     @assert_passes()
     def test_multi(self):
         from typing_extensions import Literal
