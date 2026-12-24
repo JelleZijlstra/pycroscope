@@ -1415,13 +1415,19 @@ class FunctionScope(Scope):
             if isinstance(ref_var.scope, FunctionScope):
                 ref_var.scope.accessed_from_special_nodes.add(varname)
             self.accessed_from_special_nodes.add(varname)
+        self.name_to_all_definition_nodes[varname].add(node)
+        return self.set_in_subscope(varname, value, node)
+
+    def set_in_subscope(
+        self, varname: Varname, value: Value, node: Node
+    ) -> VarnameOrigin:
+        """Update reaching definitions without changing function-wide bindings."""
         self.definition_node_to_value[node] = value
         self.name_to_current_definition_nodes[varname] = [node]
         for composite in self.name_to_composites[varname]:
             # After we assign to a variable, reset any constraints on its
             # members.
             self.name_to_current_definition_nodes[composite] = []
-        self.name_to_all_definition_nodes[varname].add(node)
         self._add_composite(varname)
         return frozenset([node])
 
@@ -1561,6 +1567,28 @@ class FunctionScope(Scope):
         )
         with override(self, "name_to_current_definition_nodes", new_name_to_nodes):
             yield new_name_to_nodes
+
+    @contextlib.contextmanager
+    def short_circuit_scope(
+        self, continuation: AbstractConstraint, node: Node, state: VisitorState
+    ) -> Generator[None]:
+        """Join the paths that stop at this operand and evaluate the rest."""
+        with self.subscope() as continuing:
+            self.add_constraint(continuation, node, state)
+            yield
+        with self.subscope() as stopped:
+            # For "x is None and (x := default)", the old x can only
+            # reach the join if it wasn't None. If both paths retain the
+            # same definitions, keep the original type on the stopped path
+            # to avoid adding redundant narrowed alternatives.
+            for constraint in continuation.invert().apply():
+                if constraint.varname is not None:
+                    name = constraint.varname.get_varname()
+                    if LEAVES_SCOPE in continuing or self._resolve_origin(
+                        continuing.get(name, [])
+                    ) != self._resolve_origin(stopped.get(name, [])):
+                        self._add_single_constraint(constraint, node, state)
+        self.combine_subscopes([stopped, continuing])
 
     @contextlib.contextmanager
     def loop_scope(self) -> Generator[list[SubScope]]:
