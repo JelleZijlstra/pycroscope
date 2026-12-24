@@ -577,6 +577,67 @@ class TestScoping(TestNameCheckVisitorBase):
             [(c := i) if flag else (c := 2) for i in (1,)]
             assert_type(c, Literal[1, 2])
 
+    @assert_passes(run_in_both_module_modes=True)
+    def test_lazy_generator(self):
+        from typing_extensions import Literal, assert_type
+
+        def f():
+            x = 0
+            gen = ((x := i) for i in (1,))
+            assert_type(x, Literal[0])
+            next(gen)
+            assert_type(x, Literal[1])
+            other = ((y := i) for i in (2,))
+            print(y)  # E: undefined_name
+            list(other)
+            assert_type(y, Literal[2])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_generator_iteration(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(items: list[str]):
+            gen = ((x := item) for item in items)
+            for _ in gen:
+                assert_type(x, str)
+            print(x)  # E: possibly_undefined_name
+            gen2 = ((y := item) for item in items)
+            next(gen2)
+            assert_type(y, str)
+            z = 0
+            next(((z := item) for item in items), None)
+            assert_type(z, Literal[0] | str)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_generator_consumers(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(items: list[int]):
+            gen = ((x := item) for item in items)
+            if any(gen):
+                assert_type(x, int)
+            print(x)  # E: possibly_undefined_name
+
+            y = 0
+            tuple((y := item) for item in (1,) if False)
+            assert_type(y, Literal[0])
+            set((y := item) for item in (2,))
+            assert_type(y, Literal[2])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_generator_invalidates_narrowing(self):
+        from typing_extensions import assert_type
+
+        class Box:
+            value: str | None
+
+        def f(box: Box, boxes: list[Box]):
+            if box.value is not None:
+                gen = ((box := item) for item in boxes)
+                assert_type(box.value, str)
+                list(gen)
+                assert_type(box.value, str | None)
+
     @assert_passes(allow_import_failures=True)
     def test_module_scope_future_value_for_class_body_self_reference(self):
         class Capybara:

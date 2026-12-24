@@ -23,7 +23,7 @@ Other subtleties implemented here:
 import builtins
 import contextlib
 import enum
-from ast import AST
+from ast import AST, Name
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import AbstractContextManager
@@ -50,6 +50,7 @@ from .value import (
     CanAssignContext,
     CanAssignError,
     ConstraintExtension,
+    Extension,
     KnownValue,
     MultiValuedValue,
     NotValue,
@@ -178,6 +179,18 @@ class VarnameWithOrigin:
 
 
 SubScope = dict[Varname, list[Node]]
+
+
+@dataclass(frozen=True)
+class GeneratorAssignment(Extension):
+    """Definitions deferred until a generator expression is consumed."""
+
+    scope_node: Node
+    name: str
+    definitions: tuple[Node, ...]
+    always: bool
+    on_yield: bool
+
 
 # Type for Constraint.value if constraint type is predicate
 # PredicateFunc = Callable[[Value, bool], Value | None]
@@ -350,6 +363,11 @@ class Constraint(AbstractConstraint):
 
         """
         assert not isinstance(value, (TypeVarParam, ParamSpecParam, TypeVarTupleParam))
+        if self.constraint_type == ConstraintType.is_value_object and not self.positive:
+            # A one-sided constraint implies nothing on the negative path.
+            # In particular, any(gen) can be false without assigning a name.
+            yield value
+            return
         if value is UNINITIALIZED_VALUE:
             # If a constraint applies to a value, it must have been initialized,
             # or at least we must have already tried to read it and gotten a
@@ -386,12 +404,7 @@ class Constraint(AbstractConstraint):
                     yield value
 
         elif self.constraint_type == ConstraintType.is_value_object:
-            if self.positive:
-                yield self.value
-            else:
-                # PEP 647 specifies that type narrowing should not happen
-                # in the negative case.
-                yield value
+            yield self.value
 
         elif self.constraint_type == ConstraintType.is_truthy:
             boolability = get_boolability(inner_value)
@@ -1376,6 +1389,54 @@ class FunctionScope(Scope):
         """Record a binding without inventing an assignment that could reach a read."""
         if not isinstance(self.referencing_value_vars.get(name), ReferencingValue):
             self.name_to_all_definition_nodes.setdefault(name, set())
+
+    def generator_assignments(
+        self, consumed: SubScope, yielded: SubScope
+    ) -> list[GeneratorAssignment]:
+        assignments = []
+        for name, definitions in consumed.items():
+            if not isinstance(name, str):
+                continue
+            before = self.name_to_current_definition_nodes.get(name, [])
+            writes = tuple(
+                node
+                for node in definitions
+                if isinstance(node, Name) and node not in before
+            )
+            if writes:
+                assignments.append(
+                    GeneratorAssignment(
+                        self.scope_node,
+                        name,
+                        writes,
+                        all(node in writes for node in definitions),
+                        all(node in writes for node in yielded[name]),
+                    )
+                )
+        return assignments
+
+    def consume_generator(self, assignment: GeneratorAssignment) -> AbstractConstraint:
+        """Apply possible writes and return what is known on a successful yield."""
+        name = assignment.name
+        definitions = list(assignment.definitions)
+        if not assignment.always:
+            definitions.extend(
+                self.name_to_current_definition_nodes.get(name, [_UNINITIALIZED])
+            )
+        self.name_to_current_definition_nodes[name] = definitions
+        for composite in self.name_to_composites[name]:
+            self.name_to_current_definition_nodes[composite] = []
+        if not assignment.on_yield or assignment.always:
+            return NULL_CONSTRAINT
+        value = unite_values(
+            *(self.definition_node_to_value[node] for node in assignment.definitions)
+        )
+        return Constraint(
+            VarnameWithOrigin(name, self._resolve_origin(definitions)),
+            ConstraintType.is_value_object,
+            True,
+            value,
+        )
 
     def _resolve_origin(self, definers: Iterable[Node]) -> frozenset[Node]:
         seen = set()
