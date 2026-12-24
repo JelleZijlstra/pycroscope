@@ -1,5 +1,6 @@
 # static analysis: ignore
 from .error_code import ErrorCode
+from .name_check_visitor import DisallowCallsToDunders
 from .test_name_check_visitor import TestNameCheckVisitorBase
 from .test_node_visitor import assert_passes
 from .value import AnySource, AnyValue, KnownValue, assert_is_value
@@ -438,6 +439,90 @@ class TestAugAssign(TestNameCheckVisitorBase):
 
 
 class TestCompare(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_chained_assignments(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(n: int):
+            x = 0
+            2 < 1 < (x := 3)
+            assert_type(x, Literal[0])
+            0 < 1 < (x := 4)
+            assert_type(x, Literal[4])
+            n < (y := 1) < (x := 5)
+            assert_type(y, Literal[1])
+            assert_type(x, Literal[4, 5])
+            n < 1 < (z := 3)
+            print(z)  # E: possibly_undefined_name
+
+    @assert_passes(
+        run_in_both_module_modes=True, settings={ErrorCode.unreachable: True}
+    )
+    def test_skipped_comparison(self):
+        import sys
+
+        from typing_extensions import Never
+
+        def fail() -> Never:
+            raise RuntimeError
+
+        def f(n: int) -> int:
+            n < 1 < fail()
+            3 < 2 < (x := 1)  # E: unreachable
+            print(x)  # E: undefined_name
+            sys.version_info < (0, 0) < missing
+            return n
+
+    @assert_passes()
+    def test_chained_user_comparison(self):
+        from typing_extensions import Literal, assert_type
+
+        class Limit:
+            def __lt__(self, other: int) -> int:
+                if other < 0:
+                    raise ValueError
+                return other
+
+        limit = Limit()
+
+        def f():
+            x = 0
+            result = limit < 0 < (x := 1)
+            assert_type(result, Literal[0])
+            assert_type(x, Literal[0])
+            limit < 1 < (x := 2)
+            assert_type(x, Literal[2])
+            limit < -1 < (x := 3)
+            assert_type(x, Literal[2, 3])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_chained_reflected_comparison(self):
+        from typing_extensions import Literal, assert_type
+
+        def f():
+            x = 0
+            2 < 1.5 < (x := 3)
+            assert_type(x, Literal[0])
+            1 == None == (x := 4)  # noqa: E711
+            assert_type(x, Literal[0])
+
+    @assert_passes(
+        run_in_both_module_modes=True,
+        extra_options=[DisallowCallsToDunders(["__lt__"])],
+    )
+    def test_chained_disabled_dunder(self):
+        from typing_extensions import Literal, assert_type
+
+        def f():
+            x = 0
+            2 < 1 < (x := 3)
+            assert_type(x, Literal[0, 3])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_chained_narrowing(self):
+        def f(x: str | None):
+            None is not x == x.upper()
+
     @assert_passes()
     def test_multi(self):
         from typing_extensions import Literal

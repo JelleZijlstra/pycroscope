@@ -2007,7 +2007,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     in_annotation: bool
     _treat_type_param_names_as_types: bool
     in_comprehension_body: bool
-    _skipped_operand_scope: Scope | None = None
+    _skipped_scope: Scope | None = None
     in_union_decomposition: bool
     import_name_to_node: dict[str, ast.Import | ast.ImportFrom]
     is_async_def: bool
@@ -2538,11 +2538,11 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 )
 
         if (
-            current_scope is self._skipped_operand_scope
+            current_scope is self._skipped_scope
             and isinstance(node, ast.Name)
             and value is not None
         ):
-            # Keep writes visible to subsequent reads in the skipped operand
+            # Keep writes visible to subsequent reads in unreachable code
             # without propagating them to global or nonlocal bindings.
             if isinstance(current_scope, FunctionScope):
                 current_scope.record_skipped_local(varname)
@@ -9786,23 +9786,53 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         return self._visit_sequence_comp(node, types.GeneratorType)
 
     def visit_comprehension(
-        self, node: ast.comprehension, iterable_type: Value | None = None
+        self,
+        node: ast.comprehension,
+        iterable_type: Value | Sequence[Value] | None = None,
+        *,
+        stack: contextlib.ExitStack | None = None,
     ) -> None:
-        target_iterable_type = iterable_type
         if iterable_type is None:
-            is_async = bool(node.is_async)
-            target_iterable_type = self._member_value_of_iterator(node.iter, is_async)
-            if not isinstance(target_iterable_type, Value):
-                target_iterable_type = unite_and_simplify(
-                    *target_iterable_type,
-                    limit=self.options.get_value_for(UnionSimplificationLimit),
+            iterable_type = self._member_value_of_iterator(
+                node.iter, bool(node.is_async)
+            )
+        if isinstance(iterable_type, Value):
+            target, present = unannotate_value(iterable_type, AlwaysPresentExtension)
+            entered = True if present else None
+        else:
+            entered = bool(iterable_type)
+            target = unite_and_simplify(
+                *iterable_type,
+                limit=self.options.get_value_for(UnionSimplificationLimit),
+            )
+        # Each iterator and filter can skip all remaining clauses and the
+        # element. Only the outer binding scope survives the comprehension.
+        binding = self._containing_function_scope()
+        if stack is not None and binding is not None:
+            if entered is False:
+                stack.enter_context(self._discard_writes())
+            elif entered is None:
+                stack.enter_context(
+                    binding.short_circuit_scope(NULL_CONSTRAINT, node, self.state)
                 )
         with override(self, "in_comprehension_body", True):
-            with override(self, "being_assigned", target_iterable_type):
+            with override(self, "being_assigned", target):
                 self.visit(node.target)
             for cond in node.ifs:
-                _, constraint = self.constraint_from_condition(cond)
+                value, constraint = self.constraint_from_condition(cond)
                 self.add_constraint(cond, constraint)
+                if stack is not None:
+                    truth = _extract_definite_value(value)
+                    if truth is None:
+                        truth = self._branch_truth(value)
+                    if truth is False or value is NO_RETURN_VALUE:
+                        stack.enter_context(self._discard_writes())
+                    elif truth is None and binding is not None:
+                        stack.enter_context(
+                            binding.short_circuit_scope(
+                                NULL_CONSTRAINT, cond, self.state
+                            )
+                        )
 
     def _visit_sequence_comp(
         self,
@@ -9892,10 +9922,16 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                         self.node_context.contexts.pop()
                     return SequenceValue(typ, elts)
 
-            iterable_type = unite_and_simplify(
-                *iterable_type,
-                limit=self.options.get_value_for(UnionSimplificationLimit),
-            )
+        with contextlib.ExitStack() as stack:
+            return self._visit_comprehension_clauses(node, typ, iterable_type, stack)
+
+    def _visit_comprehension_clauses(
+        self,
+        node: ast.ListComp | ast.SetComp | ast.GeneratorExp | ast.DictComp,
+        typ: type,
+        iterable_type: Value | Sequence[Value],
+        stack: contextlib.ExitStack,
+    ) -> Value:
         # need to visit the generator expression first so that we know of variables
         # created in them
         for i, generator in enumerate(node.generators):
@@ -9904,7 +9940,9 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             self.node_context.contexts.append(generator)
             try:
                 self.visit_comprehension(
-                    generator, iterable_type=iterable_type if i == 0 else None
+                    generator,
+                    iterable_type=iterable_type if i == 0 else None,
+                    stack=None if isinstance(node, ast.GeneratorExp) else stack,
                 )
             finally:
                 self.node_context.contexts.pop()
@@ -10327,10 +10365,56 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
 
     # Operations
 
+    def _branch_truth(self, value: Value) -> bool | None:
+        truth = _extract_unreachable_condition_value(value)
+        if truth is not None and self._is_collecting():
+            # On the first pass through a loop we haven't seen assignments
+            # that can change a condition on the next iteration. Keep both
+            # paths for conditions that depend on a variable.
+            scope = self.scopes.current_scope()
+            if (
+                isinstance(scope, FunctionScope)
+                and scope.current_loop_scopes
+                and extract_constraints(value) is not NULL_CONSTRAINT
+            ):
+                return None
+        return truth
+
+    def _branch_scopes(self) -> tuple[Scope, ...]:
+        # Walruses in comprehensions bind outside the comprehension. Both
+        # scopes must follow the same branches, even for nested comprehensions.
+        current = self.scopes.current_scope()
+        binding = self._containing_function_scope()
+        if binding is not None and binding is not current:
+            return current, binding
+        return (current,)
+
+    def _enter_short_circuit(
+        self,
+        stack: contextlib.ExitStack,
+        condition: ast.AST,
+        continuation: AbstractConstraint,
+    ) -> None:
+        for scope in self._branch_scopes():
+            if isinstance(scope, FunctionScope):
+                stack.enter_context(
+                    scope.short_circuit_scope(continuation, condition, self.state)
+                )
+            continuation = NULL_CONSTRAINT
+
+    @contextlib.contextmanager
+    def _discard_writes(self) -> Generator[None]:
+        scopes = self._branch_scopes()
+        with (
+            contextlib.ExitStack() as stack,
+            override(self, "_skipped_scope", scopes[-1]),
+        ):
+            for scope in scopes:
+                stack.enter_context(scope.subscope())
+            yield
+
     def visit_BoolOp(self, node: ast.BoolOp) -> Value:
         is_and = isinstance(node.op, ast.And)
-        scope = self.scopes.current_scope()
-        binding_scope = self._containing_function_scope()
         out_constraints = []
         values = []
         definite_value = None
@@ -10357,7 +10441,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 continuation = constraint if is_and else constraint.invert()
                 truth = definite
                 if truth is None:
-                    truth = _extract_unreachable_condition_value(value)
+                    truth = self._branch_truth(value)
                 if truth is is_and:
                     self.add_constraint(condition, continuation)
                     continue
@@ -10378,18 +10462,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                         ctx=self,
                     )
                 )
-                if isinstance(scope, FunctionScope):
-                    stack.enter_context(
-                        scope.short_circuit_scope(continuation, condition, self.state)
-                    )
-                    # A comprehension's walrus writes belong to the outer
-                    # function, which must join the same two paths.
-                    if binding_scope is not None and binding_scope is not scope:
-                        stack.enter_context(
-                            binding_scope.short_circuit_scope(
-                                NULL_CONSTRAINT, condition, self.state
-                            )
-                        )
+                self._enter_short_circuit(stack, condition, continuation)
 
         out = unite_values(*values)
         if definite_value is None and all_operands_definite:
@@ -10416,16 +10489,8 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         # Static guards (e.g. sys.version_info) suppress errors in their tails.
         if warn:
             self._show_error_if_checking(operands[0], error_code=ErrorCode.unreachable)
-        current = self.scopes.current_scope()
-        binding_scope = self._containing_function_scope() or current
         with (
-            current.subscope(),
-            (
-                binding_scope.subscope()
-                if binding_scope is not current
-                else contextlib.nullcontext()
-            ),
-            override(self, "_skipped_operand_scope", binding_scope),
+            self._discard_writes(),
             contextlib.nullcontext() if warn else self.catch_errors(),
         ):
             for operand in operands:
@@ -10455,23 +10520,91 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         return Composite(self.visit(node), None, node)
 
     def visit_Compare(self, node: ast.Compare) -> Value:
-        nodes = [node.left, *node.comparators]
-        composites = [self._composite_from_possible_constraint(node) for node in nodes]
+        lhs_node = node.left
+        lhs = self._composite_from_possible_constraint(lhs_node)
         results = []
         constraints = []
-        for i, (rhs_node, rhs) in enumerate(zip(nodes, composites)):
-            if i == 0:
-                continue
-            op = node.ops[i - 1]
-            lhs_node = nodes[i - 1]
-            lhs = composites[i - 1]
-            result = self._visit_single_compare(lhs_node, lhs, op, rhs_node, rhs, node)
-            constraints.append(extract_constraints(result))
-            result, _ = unannotate_value(result, ConstraintExtension)
-            results.append(result)
+        skipped = False
+        with contextlib.ExitStack() as stack:
+            for i, (op, rhs_node) in enumerate(zip(node.ops, node.comparators)):
+                # Evaluate the middle operand once, before deciding whether
+                # to continue to the next comparison.
+                rhs = self._composite_from_possible_constraint(rhs_node)
+                result = self._visit_single_compare(
+                    lhs_node, lhs, op, rhs_node, rhs, node
+                )
+                constraint = extract_constraints(result)
+                previous = lhs
+                lhs_node, lhs = rhs_node, rhs
+                if skipped:
+                    self.add_constraint(rhs_node, constraint)
+                    continue
+                constraints.append(constraint)
+                result, _ = unannotate_value(result, ConstraintExtension)
+                if i == len(node.ops) - 1:
+                    results.append(result)
+                    break
+                definite = _extract_definite_value(result)
+                truth = definite
+                if truth is None:
+                    truth = _extract_unreachable_condition_value(result)
+                if truth is None and result is not NO_RETURN_VALUE:
+                    known = self._evaluate_chained_comparison(
+                        previous.value, op, rhs.value
+                    )
+                    if known is not None:
+                        result = known
+                        truth = _extract_unreachable_condition_value(result)
+                if truth is True:
+                    self.add_constraint(rhs_node, constraint)
+                elif truth is False or result is NO_RETURN_VALUE:
+                    results.append(result)
+                    skipped = True
+                    stack.enter_context(self._discard_writes())
+                    self.add_constraint(rhs_node, constraint)
+                    if definite is not None:
+                        stack.enter_context(self.catch_errors())
+                    else:
+                        self._show_error_if_checking(
+                            node.comparators[i + 1], error_code=ErrorCode.unreachable
+                        )
+                else:
+                    results.append(constrain_value(result, FALSY_CONSTRAINT, ctx=self))
+                    self._enter_short_circuit(stack, rhs_node, constraint)
         return annotate_with_constraint(
             unite_values(*results), AndConstraint.make(constraints)
         )
+
+    def _evaluate_chained_comparison(
+        self, lhs: Value, op: ast.cmpop, rhs: Value
+    ) -> KnownValue | None:
+        lhs = unannotate(lhs)
+        rhs = unannotate(rhs)
+        if not isinstance(lhs, KnownValue) or not isinstance(rhs, KnownValue):
+            return None
+        if isinstance(op, (ast.Is, ast.IsNot)):
+            # Identity of inferred literals can depend on interning.
+            if lhs.val is not None and rhs.val is not None:
+                return None
+        else:
+            _, method, _, reflected = BINARY_OPERATION_TO_DESCRIPTION_AND_METHOD[
+                type(op)
+            ]
+            disabled = self.options.get_value_for(DisallowCallsToDunders)
+            if method in disabled or (reflected is not None and reflected in disabled):
+                return None
+            if isinstance(op, (ast.In, ast.NotIn)) and not safe_hasattr(
+                type(rhs.val), method
+            ):
+                # Don't consume an iterator via the membership fallback.
+                return None
+        # Use the operator so Python handles reflected methods and
+        # NotImplemented, and preserve non-boolean comparison results.
+        compare, _, _ = COMPARATOR_TO_OPERATOR[type(op)]
+        try:
+            return KnownValue(compare(lhs.val, rhs.val))
+        except Exception:
+            return None
 
     def check_for_unsafe_comparison(
         self, op: ast.cmpop, lhs: Value, rhs: Value, parent_node: ast.AST
@@ -11446,6 +11579,13 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         iterated_value = self._member_value_of_iterator(
             node.iter, is_async=isinstance(node, ast.AsyncFor)
         )
+        if not isinstance(iterated_value, Value) and not iterated_value:
+            with self._discard_writes(), self.scopes.loop_scope():
+                with override(self, "being_assigned", NO_RETURN_VALUE):
+                    self.visit(node.target)
+                self._generic_visit_list(node.body)
+            self._generic_visit_list(node.orelse)
+            return
         if self.options.get_value_for(ForLoopAlwaysEntered):
             always_entered = True
         elif isinstance(iterated_value, Value):
@@ -11491,28 +11631,32 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         test, constraint = self.constraint_from_condition(
             node.test, check_boolability=False
         )
-        unreachable_condition_value = _extract_unreachable_condition_value(test)
-        always_entered = get_boolability(test) in (
-            Boolability.value_always_true,
-            Boolability.type_always_true,
-        )
+        truth = _extract_unreachable_condition_value(test)
+        definite = _extract_definite_value(test)
+        if definite is False:
+            self._visit_skipped_branch(node.body)
+            self._generic_visit_list(node.orelse)
+            return
+        if truth is False:
+            with self._discard_writes(), self.scopes.loop_scope():
+                self.add_constraint(node, constraint)
+                self._warn_unreachable_nodes(node.body)
+                self._generic_visit_list(node.body, unreachable_already_reported=True)
+            self.add_constraint(node, constraint.invert())
+            self._generic_visit_list(node.orelse)
+            return
+        always_entered = definite is True or truth is True
         with self.scopes.subscope() as body_scope:
             with self.scopes.loop_scope() as loop_scopes:
-                # The "node" argument need not be an AST node but must be unique.
                 self.add_constraint((node, 1), constraint)
-                if unreachable_condition_value is False:
-                    self._warn_unreachable_nodes(node.body)
-                    self._generic_visit_list(
-                        node.body, unreachable_already_reported=True
-                    )
-                else:
-                    self._generic_visit_list(node.body)
-        self._handle_loop_else(
-            node.orelse,
-            body_scope,
-            always_entered,
-            dead_else=unreachable_condition_value is True,
-        )
+                self._generic_visit_list(node.body)
+        if definite is True:
+            self.scopes.combine_subscopes([body_scope])
+            self._visit_skipped_branch(node.orelse)
+        else:
+            self._handle_loop_else(
+                node.orelse, body_scope, always_entered, dead_else=truth is True
+            )
 
         if self.state == VisitorState.collect_names:
             test, constraint = self.constraint_from_condition(
@@ -11540,14 +11684,13 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             # should always execute and has already been combined in.
             with self.scopes.subscope() as body_scope:
                 pass
-        with self.scopes.subscope() as else_scope:
-            if dead_else:
+        if dead_else:
+            with self._discard_writes():
                 self._warn_unreachable_nodes(orelse)
                 self._generic_visit_list(orelse, unreachable_already_reported=True)
-            else:
-                self._generic_visit_list(orelse)
-        if dead_else:
-            else_scope = _without_leaves_scope(else_scope)
+            return
+        with self.scopes.subscope() as else_scope:
+            self._generic_visit_list(orelse)
         self.scopes.combine_subscopes([body_scope, else_scope])
 
     def _member_value_of_iterator(
@@ -11837,7 +11980,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     def visit_If(self, node: ast.If) -> None:
         val, constraint = self.constraint_from_condition(node.test)
         definite_value = _extract_definite_value(val)
-        unreachable_condition_value = _extract_unreachable_condition_value(val)
+        unreachable_condition_value = self._branch_truth(val)
         # reset yield checks to avoid incorrect errors when we yield in both the condition and one
         # of the blocks
         self.yield_checker.reset_yield_checks()
@@ -11859,97 +12002,69 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 self.add_constraint(node, constraint.invert())
                 self._generic_visit_list(node.orelse)
             self.scopes.combine_subscopes([else_scope])
-        elif unreachable_condition_value is True:
-            with self.scopes.subscope() as body_scope:
-                self.add_constraint(node, constraint)
-                self._generic_visit_list(node.body)
-            self.yield_checker.reset_yield_checks()
-            with self.scopes.subscope() as else_scope:
-                self.add_constraint(node, constraint.invert())
-                self._warn_unreachable_nodes(node.orelse)
-                self._generic_visit_list(node.orelse, unreachable_already_reported=True)
-            self.scopes.combine_subscopes(
-                [body_scope, _without_leaves_scope(else_scope)]
-            )
-        elif unreachable_condition_value is False:
-            with self.scopes.subscope() as body_scope:
-                self.add_constraint(node, constraint)
-                self._warn_unreachable_nodes(node.body)
-                self._generic_visit_list(node.body, unreachable_already_reported=True)
-            self.yield_checker.reset_yield_checks()
-            with self.scopes.subscope() as else_scope:
-                self.add_constraint(node, constraint.invert())
-                self._generic_visit_list(node.orelse)
-            self.scopes.combine_subscopes(
-                [_without_leaves_scope(body_scope), else_scope]
-            )
         else:
-            with self.scopes.subscope() as body_scope:
-                self.add_constraint(node, constraint)
-                self._generic_visit_list(node.body)
-            self.yield_checker.reset_yield_checks()
-            with self.scopes.subscope() as else_scope:
-                self.add_constraint(node, constraint.invert())
-                self._generic_visit_list(node.orelse)
-            self.scopes.combine_subscopes([body_scope, else_scope])
+            branches = []
+            for truth, block, branch_constraint in (
+                (True, node.body, constraint),
+                (False, node.orelse, constraint.invert()),
+            ):
+                if not truth:
+                    self.yield_checker.reset_yield_checks()
+                if (
+                    unreachable_condition_value is not None
+                    and truth is not unreachable_condition_value
+                ):
+                    with self._discard_writes():
+                        self.add_constraint(node, branch_constraint)
+                        self._warn_unreachable_nodes(block)
+                        self._generic_visit_list(
+                            block, unreachable_already_reported=True
+                        )
+                else:
+                    with self.scopes.subscope() as branch:
+                        self.add_constraint(node, branch_constraint)
+                        self._generic_visit_list(block)
+                    branches.append(branch)
+            self.scopes.combine_subscopes(branches)
         self.yield_checker.reset_yield_checks()
 
     def visit_IfExp(self, node: ast.IfExp) -> Value:
         val, constraint = self.constraint_from_condition(node.test)
-        definite_value = _extract_definite_value(val)
-        unreachable_condition_value = _extract_unreachable_condition_value(val)
-        if definite_value is True:
-            with (
-                self.scopes.subscope() as if_scope,
-                override(self, "prefer_static_module_assignments", True),
-            ):
-                self.add_constraint(node, constraint)
-                then_val = self.visit(node.body)
-            self.scopes.combine_subscopes([if_scope])
-            self._visit_skipped_branch([node.orelse])
-            return then_val
-        if definite_value is False:
-            with (
-                self.scopes.subscope() as else_scope,
-                override(self, "prefer_static_module_assignments", True),
-            ):
-                self.add_constraint(node, constraint.invert())
-                else_val = self.visit(node.orelse)
-            self.scopes.combine_subscopes([else_scope])
-            self._visit_skipped_branch([node.body])
-            return else_val
-        if unreachable_condition_value is True:
-            with self.scopes.subscope() as if_scope:
-                self.add_constraint(node, constraint)
-                then_val = self.visit(node.body)
-            with self.scopes.subscope() as else_scope:
-                self.add_constraint(node, constraint.invert())
-                self._show_error_if_checking(
-                    node.orelse, error_code=ErrorCode.unreachable
+        definite = _extract_definite_value(val)
+        if definite is not None:
+            selected, skipped = (
+                (node.body, node.orelse) if definite else (node.orelse, node.body)
+            )
+            with override(self, "prefer_static_module_assignments", True):
+                self.add_constraint(
+                    node, constraint if definite else constraint.invert()
                 )
-                else_val = self.visit(node.orelse)
-            self.scopes.combine_subscopes([if_scope, _without_leaves_scope(else_scope)])
-            return unite_values(then_val, else_val)
-        if unreachable_condition_value is False:
-            with self.scopes.subscope() as if_scope:
-                self.add_constraint(node, constraint)
-                self._show_error_if_checking(
-                    node.body, error_code=ErrorCode.unreachable
-                )
-                then_val = self.visit(node.body)
-            with self.scopes.subscope() as else_scope:
-                self.add_constraint(node, constraint.invert())
-                else_val = self.visit(node.orelse)
-            self.scopes.combine_subscopes([_without_leaves_scope(if_scope), else_scope])
-            return unite_values(then_val, else_val)
-        with self.scopes.subscope() as if_scope:
-            self.add_constraint(node, constraint)
-            then_val = self.visit(node.body)
-        with self.scopes.subscope() as else_scope:
-            self.add_constraint(node, constraint.invert())
-            else_val = self.visit(node.orelse)
-        self.scopes.combine_subscopes([if_scope, else_scope])
-        return unite_values(then_val, else_val)
+                result = self.visit(selected)
+            self._visit_skipped_branch([skipped])
+            return result
+
+        truth = self._branch_truth(val)
+        scopes = self._branch_scopes()
+        branches: list[list[SubScope]] = [[] for _ in scopes]
+        values = []
+        for positive, expr, branch_constraint in (
+            (True, node.body, constraint),
+            (False, node.orelse, constraint.invert()),
+        ):
+            if truth is not None and positive is not truth:
+                with self._discard_writes():
+                    self.add_constraint(node, branch_constraint)
+                    self._show_error_if_checking(expr, error_code=ErrorCode.unreachable)
+                    self.visit(expr)
+            else:
+                with contextlib.ExitStack() as stack:
+                    for scope, paths in zip(scopes, branches):
+                        paths.append(stack.enter_context(scope.subscope()))
+                    self.add_constraint(node, branch_constraint)
+                    values.append(self.visit(expr))
+        for scope, paths in zip(scopes, branches):
+            scope.combine_subscopes(paths)
+        return unite_values(*values)
 
     def _visit_skipped_branch(self, nodes: Sequence[ast.AST]) -> None:
         # A static guard can prevent evaluation, but cannot change which
@@ -12104,11 +12219,12 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     def composite_from_walrus(self, node: ast.NamedExpr) -> Composite:
         rhs = self.visit(node.value)
         with override(self, "being_assigned", rhs):
-            if self.in_comprehension_body:
-                ctx = self.scopes.ignore_topmost_scope()
-            else:
-                ctx = contextlib.nullcontext()
-            with ctx:
+            with contextlib.ExitStack() as stack:
+                while isinstance(
+                    self.scopes.current_scope().scope_node,
+                    (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp),
+                ):
+                    stack.enter_context(self.scopes.ignore_topmost_scope())
                 return self.composite_from_node(node.target)
 
     def visit_Assign(self, node: ast.Assign) -> None:
@@ -18435,10 +18551,6 @@ def _extract_unreachable_condition_value(val: Value) -> bool | None:
     if boolability.is_safely_false():
         return False
     return None
-
-
-def _without_leaves_scope(scope: SubScope) -> SubScope:
-    return {name: values for name, values in scope.items() if name != LEAVES_SCOPE}
 
 
 try:
