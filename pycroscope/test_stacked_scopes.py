@@ -423,6 +423,25 @@ class TestScoping(TestNameCheckVisitorBase):
             x = 3
             print(x)
 
+    @assert_passes(run_in_both_module_modes=True)
+    def test_read_before_local_assignment(self):
+        x = 42
+
+        def f():
+            print(x)  # E: undefined_name
+            x = 7
+            return x
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_only_definition_is_on_a_returning_path(self):
+        x = 42
+
+        def f(b: bool):
+            if b:
+                x = 7
+                return x
+            return x  # E: undefined_name
+
     @assert_passes()
     def test_function_argument(self):
         from typing_extensions import Literal

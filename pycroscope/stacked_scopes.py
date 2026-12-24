@@ -801,6 +801,16 @@ class Scope:
         """Constraints are ignored outside of function scopes."""
         pass
 
+    def _shadows_parent(self, varname: Varname) -> bool:
+        # A function binding is local throughout the block, even at a read
+        # with no reaching definition. Class bodies can still fall back to
+        # the enclosing scope, as can lookups for attributes and subscripts.
+        return (
+            self.scope_type is ScopeType.function_scope
+            and isinstance(varname, str)
+            and varname in self
+        )
+
     def get(
         self,
         varname: Varname,
@@ -824,7 +834,7 @@ class Scope:
                 fallback_value=fallback_value,
                 can_assign_ctx=can_assign_ctx,
             )
-        if local_value is not UNINITIALIZED_VALUE:
+        if local_value is not UNINITIALIZED_VALUE or self._shadows_parent(varname):
             return (
                 self.resolve_reference(local_value, state, can_assign_ctx),
                 self,
@@ -868,7 +878,7 @@ class Scope:
             fallback_value=fallback_value,
             can_assign_ctx=can_assign_ctx,
         )
-        if local_value is not UNINITIALIZED_VALUE:
+        if local_value is not UNINITIALIZED_VALUE or self._shadows_parent(varname):
             return (
                 self.resolve_reference(local_value, state, can_assign_ctx),
                 self,
@@ -1362,6 +1372,11 @@ class FunctionScope(Scope):
         self.name_to_current_definition_nodes[varname] = [node]
         self._add_composite(varname)
 
+    def record_skipped_local(self, name: str) -> None:
+        """Record a binding without inventing an assignment that could reach a read."""
+        if not isinstance(self.referencing_value_vars.get(name), ReferencingValue):
+            self.name_to_all_definition_nodes.setdefault(name, set())
+
     def _resolve_origin(self, definers: Iterable[Node]) -> frozenset[Node]:
         seen = set()
         pending = set(definers)
@@ -1429,9 +1444,8 @@ class FunctionScope(Scope):
             self.accessed_from_special_nodes.add(varname)
             # this indicates that we're not looking at a normal local variable reference, but
             # something special like a nested function
-            if varname in self.name_to_all_definition_nodes:
-                definers = self.name_to_all_definition_nodes[varname]
-            else:
+            definers = self.name_to_all_definition_nodes.get(varname, set())
+            if not definers:
                 return self.referencing_value_vars[varname], EMPTY_ORIGIN
         elif state is VisitorState.check_names:
             if key not in self.usage_to_definition_nodes:
@@ -1471,10 +1485,7 @@ class FunctionScope(Scope):
         if node is None:
             # this indicates that we're not looking at a normal local variable reference, but
             # something special like a nested function
-            if varname in self.name_to_all_definition_nodes:
-                definers = self.name_to_all_definition_nodes[varname]
-            else:
-                return EMPTY_ORIGIN
+            definers = self.name_to_all_definition_nodes.get(varname, set())
         elif state is VisitorState.check_names:
             if key not in self.usage_to_definition_nodes:
                 return EMPTY_ORIGIN
