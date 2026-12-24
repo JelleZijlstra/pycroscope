@@ -570,6 +570,10 @@ class PatmaVisitor(ast.NodeVisitor):
         raise NotImplementedError(f"Unsupported pattern node: {node}")
 
     def check_impossible_pattern(self, node: ast.AST, value: Value) -> None:
+        # During collection the subject may still lack definitions from
+        # other paths, including later iterations of an enclosing loop.
+        if self.visitor._is_collecting():
+            return
         error = self.visitor.match_subject.value.can_overlap(
             value, self.visitor, OverlapMode.MATCH
         )
