@@ -220,3 +220,161 @@ class TestTypeCheckingDirective(TestNameCheckVisitorBase):
             c: str = ""
 
         assert_type(c, int)
+
+
+class TestSkippedBindings(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_skipped_statements(self):
+        import sys
+
+        x = 42
+
+        def f():
+            if sys.version_info < (0, 0):
+                x = 7
+            return x  # E: undefined_name
+
+        def g():
+            if sys.version_info < (0, 0):
+                import collections as x
+            return x  # E: undefined_name
+
+    @assert_passes(run_in_both_module_modes=True, annotate=True)
+    def test_skipped_conditional_expression(self):
+        import sys
+
+        x = 42
+
+        def f():
+            (x := 7) if sys.version_info < (0, 0) else 0
+            return x  # E: undefined_name
+
+        def g():
+            0 if sys.version_info >= (0, 0) else (x := 7)
+            return x  # E: undefined_name
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_scope_boundaries(self):
+        import sys
+
+        from typing_extensions import assert_type
+
+        x: int = 42
+
+        def default():
+            (lambda a=(x := 7): a) if sys.version_info < (0, 0) else 0
+            return x  # E: undefined_name
+
+        def body():
+            (lambda: (x := 7)) if sys.version_info < (0, 0) else 0
+            assert_type(x, int)
+
+        def comprehension():
+            [(x := i) for i in (1,)] if sys.version_info < (0, 0) else []
+            return x  # E: undefined_name
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_skipped_binding_is_a_valid_nonlocal_target(self):
+        import sys
+
+        def outer():
+            if sys.version_info < (0, 0):
+                x = 7
+
+            def inner():
+                nonlocal x
+                x = 8
+
+            inner()
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_skipped_yields(self):
+        import sys
+        from typing import Generator
+
+        def f() -> Generator[int, None, str]:
+            if sys.version_info < (0, 0):
+                yield 7
+            return "done"
+
+        def g() -> Generator[int, None, str]:
+            (yield from (7,)) if sys.version_info < (0, 0) else 0
+            return "done"
+
+        def h() -> int:
+            if sys.version_info < (0, 0):
+
+                def nested():
+                    yield 7
+
+            return 1
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_global_and_nonlocal(self):
+        import sys
+
+        from typing_extensions import Literal, assert_type
+
+        x: int = 42
+
+        def global_reference():
+            global x
+            if sys.version_info < (0, 0):
+                x = "skipped"
+            assert_type(x, int)
+
+        def outer():
+            y = 7
+
+            def inner():
+                if sys.version_info < (0, 0):
+                    nonlocal y
+                    y = "skipped"
+                assert_type(y, Literal[7])
+
+            inner()
+            assert_type(y, Literal[7])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_nested_definitions(self):
+        import sys
+
+        from typing_extensions import assert_type
+
+        x: int = 42
+        y: int = 43
+
+        def outer():
+            if sys.version_info < (0, 0):
+
+                def nested(a=(x := 7)):
+                    y = 0
+
+            print(x)  # E: undefined_name
+            assert_type(y, int)
+
+        def class_body():
+            if sys.version_info < (0, 0):
+
+                class C:
+                    x = 1
+
+            assert_type(x, int)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_other_binding_forms(self):
+        import sys
+
+        x = y = z = rest = 42
+
+        def f(obj: object):
+            if sys.version_info < (0, 0):
+                try:
+                    del x
+                except Exception as y:
+                    pass
+                match obj:
+                    case {"key": z, **rest}:
+                        pass
+            print(x, y)  # E: undefined_name  # E: undefined_name
+            print(z, rest)  # E: undefined_name  # E: undefined_name

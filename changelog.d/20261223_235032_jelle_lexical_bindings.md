@@ -1,0 +1,1 @@
+- Report reads of uninitialized locals that shadow outer names, and recognize local bindings and yields even in branches skipped by static checks.
