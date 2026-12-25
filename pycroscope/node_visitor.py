@@ -11,6 +11,7 @@ import collections
 import concurrent.futures
 import cProfile
 import importlib.metadata
+import io
 import json
 import logging
 import os
@@ -180,6 +181,14 @@ class ErrorContext(Protocol):
 OutputFormat = Literal["concise", "detailed"]
 
 
+def _source_lines(contents: str) -> list[str]:
+    # Match the parser and open(...).readlines(). str.splitlines() would
+    # count e.g. a form feed in a comment as another line.
+    if contents and not contents.endswith(("\n", "\r")):
+        contents += "\n"
+    return io.StringIO(contents, newline=None).readlines()
+
+
 class BaseNodeVisitor(ast.NodeVisitor):
     """Base Visitor class that can run on all files in a/ and show detailed error messages."""
 
@@ -236,7 +245,7 @@ class BaseNodeVisitor(ast.NodeVisitor):
         self.output_format = output_format
         self.caught_errors = None
         self.is_code_only = is_code_only
-        self.lines = [line + "\n" for line in self.contents.splitlines()]
+        self.lines = _source_lines(self.contents)
         self._has_file_level_ignore_cache: dict[
             tuple[ErrorCodeInstance | None, str], bool
         ] = {}
@@ -254,7 +263,7 @@ class BaseNodeVisitor(ast.NodeVisitor):
         changes = collections.defaultdict(list)
         with override(self.__class__, "_changes_for_fixer", changes):
             result = self.check()
-        lines = [line + "\n" for line in self.contents.splitlines()]
+        lines: Sequence[str] = self._lines()
         if self.filename in changes:
             lines = self._apply_changes_to_lines(changes[self.filename], lines)
         return result, "".join(lines)
@@ -1191,11 +1200,10 @@ class ReplacingNodeVisitor(BaseNodeVisitor):
         )
         node = transformer.visit(current_statement)
         try:
-            parent_lines = decompile(node, starting_indentation=indent).splitlines()
+            text = decompile(node, starting_indentation=indent)
         except NotImplementedError:
             return None
-        lines_to_add = [line + "\n" for line in parent_lines]
-        return Replacement(lines_to_remove, lines_to_add)
+        return Replacement(lines_to_remove, _source_lines(text))
 
     def remove_node(
         self, current_node: ast.AST, current_statement: ast.stmt | None = None

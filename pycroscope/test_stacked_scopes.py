@@ -1159,6 +1159,7 @@ def capybara():
         "line",
         [
             "y = 3; items.append(1)",
+            "# section\f\n    y = 3; items.append(1)",
             "items.append(1); y = 3",
             "y: int = 3; items.append(1)",
             "if items: y = 3",
