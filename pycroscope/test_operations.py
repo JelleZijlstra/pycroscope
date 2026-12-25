@@ -2,6 +2,7 @@
 import ast
 
 from .error_code import ErrorCode
+from .name_check_visitor import DisallowCallsToDunders
 from .test_name_check_visitor import TestNameCheckVisitorBase
 from .test_node_visitor import assert_passes, skip_if
 from .value import AnySource, AnyValue, KnownValue, assert_is_value
@@ -174,26 +175,26 @@ class TestBoolOp(TestNameCheckVisitorBase):
 
             def shadow():
                 1 ?? (x := 0)
-                print(x)  # E: possibly_undefined_name
+                print(x)  # E: undefined_name
 
             def preceding():
-                print(x)  # E: possibly_undefined_name
+                print(x)  # E: undefined_name
                 1 ?? (x := 0)
 
             def default():
                 1 ?? (lambda a=(x := 0): a)
-                print(x)  # E: possibly_undefined_name
+                print(x)  # E: undefined_name
 
             def comprehension():
                 1 ?? [(x := i) for i in (1,)]
-                print(x)  # E: possibly_undefined_name
+                print(x)  # E: undefined_name
 
             def inside_comprehension():
                 [i ?? (x := 0) for i in (1,)]
-                print(x)  # E: possibly_undefined_name
+                print(x)  # E: undefined_name
 
             def lambda_body():
-                1 ?? (lambda: (x := 0))
+                1 ?? (lambda: ((x := 0), x))
                 assert_type(x, int)
 
             def explicit_global():
@@ -225,7 +226,7 @@ class TestBoolOp(TestNameCheckVisitorBase):
             def conditional_skip(b: bool):
                 if b:
                     1 ?? (x := 0)
-                print(x)  # E: possibly_undefined_name
+                print(x)  # E: undefined_name
 
             def generator() -> Generator[int, None, None]:
                 1 ?? (yield 7)
@@ -240,7 +241,7 @@ class TestBoolOp(TestNameCheckVisitorBase):
                 return 7
 
             def assigned(x: int):
-                1 ?? (x := "skipped")
+                1 ?? (x := "skipped")  # E: incompatible_assignment
                 assert_type(x, int)
 
             def assigned_later():
@@ -253,6 +254,75 @@ class TestBoolOp(TestNameCheckVisitorBase):
                 assert_type(x, Literal[0])
             """,
             run_in_both_module_modes=True,
+        )
+
+    @skip_if(not hasattr(ast, "Coalesce"))
+    def test_coalesce_flow(self):
+        self.assert_passes(
+            """
+            from typing import Literal, Never, assert_type
+
+            def fail() -> Never:
+                raise RuntimeError
+
+            def require(x: str | None) -> str:
+                x ?? fail()
+                return x
+
+            def later_iteration(items: list[int | None]):
+                x = 0
+                z = 0
+                for item in items:
+                    x ?? (z := 1)
+                    x = item
+                assert_type(z, Literal[0, 1])
+
+            def comprehension(x: int | None):
+                y = 0
+                [x ?? (y := item) for item in (1,)]
+                assert_type(y, Literal[0, 1])
+
+            def callback(x: int | None):
+                y = 0
+                def update() -> int:
+                    nonlocal y
+                    y = 1
+                    return 1
+
+                0 ?? update()
+                assert_type(y, Literal[0])
+                x ?? update()
+                assert_type(y, Literal[0, 1])
+                None ?? update()
+                assert_type(y, Literal[1])
+
+            def generator(x: int | None, items: list[str]):
+                gen = ((y := item) for item in items)
+                0 ?? next(gen)
+                print(y)  # E: undefined_name
+                x ?? next(gen)
+                print(y)  # E: possibly_undefined_name
+                None ?? next(gen)
+                assert_type(y, str)
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_if(not hasattr(ast, "Coalesce"))
+    def test_coalesce_skipped_diagnostics(self):
+        self.assert_passes(
+            """
+            from typing import Literal, assert_type
+
+            def f():
+                x = 0
+                0 ?? ((x := 1), assert_type(x, Literal[1]))  # E: unreachable
+                assert_type(x, Literal[0])
+                False ?? missing  # E: unreachable  # E: undefined_name
+            """,
+            run_in_both_module_modes=True,
+            settings={ErrorCode.unreachable: True},
+            annotate=True,
         )
 
     @skip_if(not hasattr(ast, "Coalesce"))
@@ -314,6 +384,178 @@ class TestBoolOp(TestNameCheckVisitorBase):
             assert_is_value(
                 (True if x else False) or None, KnownValue(True) | KnownValue(None)
             )
+
+    @assert_passes(
+        run_in_both_module_modes=True, settings={ErrorCode.value_always_true: False}
+    )
+    def test_never_evaluated(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(b: bool):
+            x = 0
+            False and (x := 7)
+            assert_type(x, Literal[0])
+            True or (x := 8)
+            assert_type(x, Literal[0])
+            b and False and (x := 9)
+            assert_type(x, Literal[0])
+
+    @assert_passes(
+        run_in_both_module_modes=True, settings={ErrorCode.value_always_true: False}
+    )
+    def test_always_evaluated(self):
+        from typing_extensions import Literal, assert_type
+
+        def f():
+            False or (x := 7)
+            assert_type(x, Literal[7])
+            True and (x := 8)
+            assert_type(x, Literal[8])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_possibly_evaluated(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(b: bool):
+            x = 0
+            b and (x := 7)
+            assert_type(x, Literal[0, 7])
+            b or (y := 8)
+            print(y)  # E: possibly_undefined_name
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_shadowing_survives_short_circuit(self):
+        x: int = 42
+
+        def after():
+            False and (x := 7)
+            return x  # E: undefined_name
+
+        def before():
+            print(x)  # E: undefined_name
+            False and (x := 7)
+
+        def conditional(b: bool):
+            False and (x := 7)
+            if b:
+                x = 8
+            print(x)  # E: possibly_undefined_name
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_outer_writes_do_not_escape(self):
+        from typing_extensions import Literal, assert_type
+
+        x: int = 42
+
+        def f():
+            global x
+            False and (x := "skipped")
+            assert_type(x, int)
+
+        def outer():
+            y = 7
+
+            def inner():
+                nonlocal y
+                False and (y := "skipped")
+                assert_type(y, Literal[7])
+
+            inner()
+            assert_type(y, Literal[7])
+
+        def comprehension():
+            z = 0
+            [False and (z := i) for i in (1,)]
+            assert_type(z, Literal[0])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_conditional_comprehension_write(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(b: bool):
+            x = 0
+            [b and (x := i) for i in (1,)]
+            assert_type(x, Literal[0, 1])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_reads_inside_skipped_operand(self):
+        from typing_extensions import Literal, assert_type
+
+        def f():
+            x = 0
+            False and ((x := 1), assert_type(x, Literal[1]))
+            assert_type(x, Literal[0])
+
+        def g():
+            x: int = 0
+            False and (x := "skipped")  # E: incompatible_assignment
+            assert_type(x, int)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_version_guard(self):
+        import sys
+
+        from typing_extensions import Literal, assert_type
+
+        def f():
+            x = 0
+            sys.version_info < (0, 0) and (x := 7)
+            assert_type(x, Literal[0])
+            sys.version_info >= (0, 0) or (x := 8)
+            assert_type(x, Literal[0])
+
+    @assert_passes(
+        run_in_both_module_modes=True, settings={ErrorCode.unreachable: True}
+    )
+    def test_keep_diagnostics(self):
+        import sys
+
+        def f():
+            False and missing  # E: unreachable  # E: undefined_name
+            sys.version_info < (0, 0) and missing
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_narrow_the_path_where_the_write_is_skipped(self):
+        def f(x: str | None) -> str:
+            x is None and (x := "fallback")
+            return x
+
+        def g(x: str | None) -> str:
+            x is not None or (x := "fallback")
+            return x
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_terminating_rhs(self):
+        from typing_extensions import Never
+
+        def fail() -> Never:
+            raise RuntimeError
+
+        def f(x: str | None) -> str:
+            x is None and fail()
+            return x
+
+    @assert_passes(run_in_both_module_modes=True, annotate=True)
+    def test_skipped_generator_and_lambda(self):
+        from typing import Generator
+
+        from typing_extensions import assert_type
+
+        x: int = 7
+
+        def generator() -> Generator[int, None, str]:
+            False and (yield 7)
+            return "done"
+
+        def lambda_body() -> int:
+            False and (lambda: ((x := 7), x))
+            False and (lambda: (yield 7))
+            assert_type(x, int)
+            return 1
+
+        def default():
+            False and (lambda a=(x := 7): a)
+            return x  # E: undefined_name
 
 
 class TestOperators(TestNameCheckVisitorBase):
@@ -455,6 +697,90 @@ class TestAugAssign(TestNameCheckVisitorBase):
 
 
 class TestCompare(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_chained_assignments(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(n: int):
+            x = 0
+            2 < 1 < (x := 3)
+            assert_type(x, Literal[0])
+            0 < 1 < (x := 4)
+            assert_type(x, Literal[4])
+            n < (y := 1) < (x := 5)
+            assert_type(y, Literal[1])
+            assert_type(x, Literal[4, 5])
+            n < 1 < (z := 3)
+            print(z)  # E: possibly_undefined_name
+
+    @assert_passes(
+        run_in_both_module_modes=True, settings={ErrorCode.unreachable: True}
+    )
+    def test_skipped_comparison(self):
+        import sys
+
+        from typing_extensions import Never
+
+        def fail() -> Never:
+            raise RuntimeError
+
+        def f(n: int) -> int:
+            n < 1 < fail()
+            3 < 2 < (x := 1)  # E: unreachable
+            print(x)  # E: undefined_name
+            sys.version_info < (0, 0) < missing
+            return n
+
+    @assert_passes()
+    def test_chained_user_comparison(self):
+        from typing_extensions import Literal, assert_type
+
+        class Limit:
+            def __lt__(self, other: int) -> int:
+                if other < 0:
+                    raise ValueError
+                return other
+
+        limit = Limit()
+
+        def f():
+            x = 0
+            result = limit < 0 < (x := 1)
+            assert_type(result, Literal[0])
+            assert_type(x, Literal[0])
+            limit < 1 < (x := 2)
+            assert_type(x, Literal[2])
+            limit < -1 < (x := 3)
+            assert_type(x, Literal[2, 3])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_chained_reflected_comparison(self):
+        from typing_extensions import Literal, assert_type
+
+        def f():
+            x = 0
+            2 < 1.5 < (x := 3)
+            assert_type(x, Literal[0])
+            1 == None == (x := 4)  # noqa: E711
+            assert_type(x, Literal[0])
+
+    @assert_passes(
+        run_in_both_module_modes=True,
+        extra_options=[DisallowCallsToDunders(["__lt__"])],
+    )
+    def test_chained_disabled_dunder(self):
+        from typing_extensions import Literal, assert_type
+
+        def f():
+            x = 0
+            2 < 1 < (x := 3)
+            assert_type(x, Literal[0, 3])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_chained_narrowing(self):
+        def f(x: str | None):
+            None is not x == x.upper()
+
     @assert_passes()
     def test_multi(self):
         from typing_extensions import Literal

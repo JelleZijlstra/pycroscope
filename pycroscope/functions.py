@@ -32,7 +32,7 @@ from .signature import (
     SigParameter,
     mark_ellipsis_style_any_tail_parameters,
 )
-from .stacked_scopes import Composite
+from .stacked_scopes import Composite, DeferredAssignment
 from .value import (
     AliasOwner,
     AnnotationExpr,
@@ -233,6 +233,7 @@ class FunctionResult:
     return_value: Value = AnyValue(AnySource.inference)
     has_return: bool = False
     is_generator: bool = False
+    deferred_assignments: Sequence[DeferredAssignment] = ()
 
 
 class Context(ErrorContext, CanAssignContext, Protocol):

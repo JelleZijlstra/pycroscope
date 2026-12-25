@@ -1734,14 +1734,19 @@ def _type_from_runtime_type_alias_arg(
                 _type_from_runtime(member, ctx) for member in get_args(arg)
             ]
             return _paramspec_value_from_concatenate_members(concatenate_members, ctx)
-        if isinstance(arg, tuple):
+        if isinstance(arg, (tuple, list)):
+            members = [KnownValue(member) for member in arg]
+            unpacked = _paramspec_value_from_unpack_members(members, ctx)
+            if unpacked is not None:
+                return unpacked
             return SequenceValue(
-                tuple, [(False, _type_from_runtime(member, ctx)) for member in arg]
+                tuple if isinstance(arg, tuple) else list,
+                [(False, _type_from_runtime(member, ctx)) for member in arg],
             )
-        if isinstance(arg, list):
-            return SequenceValue(
-                list, [(False, _type_from_runtime(member, ctx)) for member in arg]
-            )
+        if _is_unpack_runtime_arg(arg):
+            unpacked = _paramspec_value_from_unpack_members([KnownValue(arg)], ctx)
+            if unpacked is not None:
+                return unpacked
     return _type_from_runtime(arg, ctx)
 
 
@@ -1752,21 +1757,25 @@ def _type_from_value_type_alias_arg(
         concatenate_value = _maybe_paramspec_concatenate_value(arg, ctx)
         if concatenate_value is not None:
             return concatenate_value
-        if isinstance(arg, KnownValue) and isinstance(arg.val, tuple):
-            return SequenceValue(
-                tuple, [(False, _type_from_runtime(member, ctx)) for member in arg.val]
-            )
-        if isinstance(arg, KnownValue) and isinstance(arg.val, list):
-            return SequenceValue(
-                list, [(False, _type_from_runtime(member, ctx)) for member in arg.val]
+        if isinstance(arg, KnownValue) and isinstance(arg.val, (list, tuple)):
+            arg = SequenceValue(
+                tuple if isinstance(arg.val, tuple) else list,
+                [(False, KnownValue(member)) for member in arg.val],
             )
         if isinstance(arg, SequenceValue) and arg.typ in (list, tuple):
             members = arg.get_member_sequence()
             if members is not None:
+                unpacked = _paramspec_value_from_unpack_members(members, ctx)
+                if unpacked is not None:
+                    return unpacked
                 return SequenceValue(
                     arg.typ,
                     [(False, _type_from_value(member, ctx)) for member in members],
                 )
+        if _is_unpack_annotation_member(arg):
+            unpacked = _paramspec_value_from_unpack_members([arg], ctx)
+            if unpacked is not None:
+                return unpacked
         return arg
     if isinstance(type_param, TypeVarTupleParam):
         if arg == KnownValue(()):
@@ -1801,6 +1810,10 @@ def _type_from_value_type_alias_arg(
 def type_generic_args_from_members(
     type_params: Sequence[TypeParam], members: Sequence[Value], ctx: Context
 ) -> list[Value]:
+    if len(type_params) == 1 and isinstance(type_params[0], ParamSpecParam):
+        unpacked = _paramspec_value_from_unpack_members(members, ctx)
+        if unpacked is not None:
+            return [unpacked]
     if len(type_params) == len(members) and all(
         not isinstance(type_param, TypeVarTupleParam)
         or _is_unpack_annotation_member(member)
@@ -1891,6 +1904,10 @@ def _normalize_paramspec_generic_arg_in_context(
 ) -> Value:
     if isinstance(arg, KnownValue):
         arg = replace_known_sequence_value(arg)
+    if isinstance(arg, SyntheticTypeFormValue) and isinstance(
+        arg.inner_type, InputSigValue
+    ):
+        arg = arg.inner_type
     concatenate_value = _maybe_paramspec_concatenate_value(arg, ctx)
     if concatenate_value is not None:
         return concatenate_value
@@ -2090,9 +2107,26 @@ def _normalize_generic_unpack_members(
     return normalized_members
 
 
-def _pack_typevartuple_args_from_unpack_members(
+def _paramspec_value_from_unpack_members(
+    members: Sequence[Value], ctx: Context
+) -> InputSigValue | None:
+    if not any(_is_unpack_annotation_member(member) for member in members):
+        return None
+    normalized_members = _normalize_generic_unpack_members(members, ctx)
+    if normalized_members is None:
+        return None
+    params = _callable_params_from_normalized_args(normalized_members)
+    return InputSigValue(
+        FullSignature(Signature.make(params, AnyValue(AnySource.generic_argument)))
+    )
+
+
+def _pack_variadic_args_from_unpack_members(
     type_params: Sequence[TypeParam], members: Sequence[Value], ctx: Context
 ) -> list[Value] | None:
+    if len(type_params) == 1 and isinstance(type_params[0], ParamSpecParam):
+        unpacked = _paramspec_value_from_unpack_members(members, ctx)
+        return [unpacked] if unpacked is not None else None
     if not any(_is_unpack_annotation_member(member) for member in members):
         return None
     normalized_members = _normalize_generic_unpack_members(
@@ -2829,7 +2863,7 @@ def _type_from_subscripted_value(
         )
         typed_members: list[Value] | None = None
         packed_variadic_members = (
-            _pack_typevartuple_args_from_unpack_members(root_type_params, members, ctx)
+            _pack_variadic_args_from_unpack_members(root_type_params, members, ctx)
             if root_type_params is not None
             else None
         )
@@ -2908,7 +2942,7 @@ def _type_from_subscripted_value(
             typed_dict_type_params = ctx.can_assign_ctx.get_type_parameters(
                 root.class_key
             )
-        packed_variadic_members = _pack_typevartuple_args_from_unpack_members(
+        packed_variadic_members = _pack_variadic_args_from_unpack_members(
             typed_dict_type_params, members, ctx
         )
         if packed_variadic_members is not None:
@@ -2953,7 +2987,7 @@ def _type_from_subscripted_value(
             synthetic_type_params = ctx.can_assign_ctx.get_type_parameters(
                 synthetic_typ
             )
-        packed_variadic_members = _pack_typevartuple_args_from_unpack_members(
+        packed_variadic_members = _pack_variadic_args_from_unpack_members(
             synthetic_type_params, members, ctx
         )
         if packed_variadic_members is not None:
@@ -2994,7 +3028,7 @@ def _type_from_subscripted_value(
             synthetic_type_params_for_str = ctx.can_assign_ctx.get_type_parameters(
                 synthetic_typ
             )
-        packed_variadic_members = _pack_typevartuple_args_from_unpack_members(
+        packed_variadic_members = _pack_variadic_args_from_unpack_members(
             synthetic_type_params_for_str, members, ctx
         )
         if packed_variadic_members is not None:
@@ -3190,7 +3224,7 @@ def _type_from_subscripted_value(
         return OverlappingValue(_type_from_value(members[0], ctx))
     elif isinstance(root, type):
         type_params = _get_generic_type_parameters_for_annotation(root, ctx)
-        packed_variadic_members = _pack_typevartuple_args_from_unpack_members(
+        packed_variadic_members = _pack_variadic_args_from_unpack_members(
             type_params, members, ctx
         )
         if packed_variadic_members is not None:
@@ -3286,7 +3320,7 @@ def specialize_type_alias_value(
     type_params = tuple(root.alias.get_type_params())
     type_arguments_are_packed = False
     saw_unpack = any(_is_unpack_annotation_member(member) for member in members)
-    packed_variadic_members = _pack_typevartuple_args_from_unpack_members(
+    packed_variadic_members = _pack_variadic_args_from_unpack_members(
         type_params, members, ctx
     )
     if saw_unpack and packed_variadic_members is None:

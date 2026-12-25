@@ -1795,8 +1795,8 @@ class TestNameCheckVisitor(TestNameCheckVisitorBase):
 
     @assert_passes()
     def test_multiple_anys(self):
-        def fn(item):
-            if False:
+        def fn(item, flag: bool):
+            if flag:
                 item = None
             assert_is_value(item, KnownValue(None) | AnyValue(AnySource.unannotated))
 
@@ -4989,25 +4989,25 @@ class TestControlFlow(TestNameCheckVisitorBase):
                     x = 1
                 else:
                     x = 2
-                assert_type(x, Literal[1, 2])
+                assert_type(x, Literal[1])
 
                 if False:
                     y = 3
                 else:
                     y = 4
-                assert_type(y, Literal[3, 4])
+                assert_type(y, Literal[4])
 
                 z = 5 if True else 6  # E: value_always_true
-                assert_type(z, Literal[5, 6])
+                assert_type(z, Literal[5])
 
                 w = 7 if False else 8
-                assert_type(w, Literal[7, 8])
+                assert_type(w, Literal[8])
             """,
             annotate=True,
         )
 
-    @assert_passes()
-    def test_if_true_keeps_merged_assignment_type(self):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_if_true_uses_reachable_assignment_type(self):
         from typing_extensions import Literal, assert_type
 
         def capybara() -> None:
@@ -5015,10 +5015,10 @@ class TestControlFlow(TestNameCheckVisitorBase):
                 x = 1
             else:
                 x = "x"
-            assert_type(x, Literal[1, "x"])
+            assert_type(x, Literal[1])
 
-    @assert_passes()
-    def test_if_false_keeps_merged_assignment_type(self):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_if_false_uses_reachable_assignment_type(self):
         from typing_extensions import Literal, assert_type
 
         def capybara() -> None:
@@ -5026,23 +5026,23 @@ class TestControlFlow(TestNameCheckVisitorBase):
                 x = 1
             else:
                 x = "x"
-            assert_type(x, Literal[1, "x"])
+            assert_type(x, Literal["x"])
 
-    @assert_passes()
-    def test_ifexp_true_keeps_merged_assignment_type(self):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_ifexp_true_uses_reachable_assignment_type(self):
         from typing_extensions import Literal, assert_type
 
         def capybara() -> None:
             x = 1 if True else "x"  # E: value_always_true
-            assert_type(x, Literal[1, "x"])
+            assert_type(x, Literal[1])
 
-    @assert_passes()
-    def test_ifexp_false_keeps_merged_assignment_type(self):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_ifexp_false_uses_reachable_assignment_type(self):
         from typing_extensions import Literal, assert_type
 
         def capybara() -> None:
             x = 1 if False else "x"
-            assert_type(x, Literal[1, "x"])
+            assert_type(x, Literal["x"])
 
     def test_unreachable_statements_after_terminators(self):
         self.assert_passes(

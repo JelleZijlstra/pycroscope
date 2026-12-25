@@ -105,6 +105,22 @@ class TestUnsafeOverlap(TestNameCheckVisitorBase):
                     assert_type(x, Exact[complex])
 
     @assert_passes(run_in_both_module_modes=True)
+    def test_nan_membership(self):
+        from cmath import nanj
+        from math import nan
+
+        from typing_extensions import assert_never
+
+        from pycroscope.extensions import Exact
+
+        def check(x: Exact[float], z: Exact[complex]):
+            # A NaN can be the very object in the tuple.
+            if x in (nan,):
+                assert_never(x)  # E: incompatible_argument
+            if z in (nanj,):
+                assert_never(z)  # E: incompatible_argument
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_exact_numeric_equality(self):
         from typing_extensions import Literal, Never, assert_type
 
@@ -350,3 +366,33 @@ class TestOverrideEq(TestNameCheckVisitorBase):
         ):
             assert user_id == group_id  # E: unsafe_comparison
             assert ints == strs  # E: unsafe_comparison
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_subsequence_membership(self):
+        from typing import Literal
+
+        from typing_extensions import assert_type
+
+        def check(s: str, b: bytes, n: int, v: memoryview, literal: Literal["ab", "z"]):
+            if s in "ab":
+                assert_type(s, str)
+            if b in b"ab":
+                assert_type(b, bytes)
+            if v in b"ab":
+                assert_type(v, memoryview)
+            if n in b"a":
+                assert_type(n, Literal[97])
+            if s in ("a", "b"):
+                assert_type(s, Literal["a", "b"])
+            if literal in "ab":
+                assert_type(literal, Literal["ab"])
+
+        def invalid(s: str) -> Literal["a", "b"]:
+            if s in "ab":
+                return s  # E: incompatible_return_value
+            return "a"
+
+        def invalid_bytes(b: bytes) -> Literal[97]:
+            if b in b"a":
+                return b  # E: incompatible_return_value
+            return 97

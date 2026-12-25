@@ -354,22 +354,6 @@ class TestScopeHelpers:
         with scope.loop_scope() as loop_scopes:
             assert loop_scopes == []
 
-    def test_skipped_local_respects_global(self):
-        outer = Scope(ScopeType.module_scope, {"x": KnownValue(1), "y": KnownValue(2)})
-        scope = FunctionScope(outer)
-        ref = ReferencingValue(outer, "y")
-        scope.set("y", ref, "global", VisitorState.collect_names)
-        scope.record_skipped_local("x")
-        scope.record_skipped_local("y")
-
-        ctx = Checker()
-        state = VisitorState.check_names
-        _, owner, _ = scope.get("x", None, state, can_assign_ctx=ctx)
-        assert owner is scope
-        assert "x" in scope
-        value, _, _ = scope.get("y", None, state, can_assign_ctx=ctx)
-        assert value == KnownValue(2)
-
     def test_function_scope_ignores_constraint_without_varname(self):
         function_scope = FunctionScope(Scope(ScopeType.module_scope))
         function_scope._add_single_constraint(
@@ -438,6 +422,25 @@ class TestScoping(TestNameCheckVisitorBase):
             print(x)  # E: undefined_name
             x = 3
             print(x)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_read_before_local_assignment(self):
+        x = 42
+
+        def f():
+            print(x)  # E: undefined_name
+            x = 7
+            return x
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_only_definition_is_on_a_returning_path(self):
+        x = 42
+
+        def f(b: bool):
+            if b:
+                x = 7
+                return x
+            return x  # E: undefined_name
 
     @assert_passes()
     def test_function_argument(self):
@@ -541,6 +544,161 @@ class TestScoping(TestNameCheckVisitorBase):
             print(values)
             assert_type(x, Literal[2])
 
+    @assert_passes(run_in_both_module_modes=True)
+    def test_comprehension_branches(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(flag: bool, items: list[str]):
+            x = 0
+            [(x := i) if flag else 0 for i in (1,)]
+            assert_type(x, Literal[0, 1])
+            [(x := i) for i in (2,) if False]
+            assert_type(x, Literal[0, 1])
+            {(x := i) for i in (3,) if flag}
+            assert_type(x, Literal[0, 1, 3])
+            {i: (y := i) for i in items}
+            print(y)  # E: possibly_undefined_name
+            [(z := i) for i in ()]
+            print(z)  # E: undefined_name
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_comprehension_filter_order(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(flag: bool):
+            [(x := 1) for i in (1,) if (y := flag) if False if (z := i) > 0]
+            assert_type(y, bool)
+            print(x)  # E: undefined_name
+            print(z)  # E: undefined_name
+            [[(a := j) for j in (1,)] for _ in (2,) if flag]
+            print(a)  # E: possibly_undefined_name
+            [(b := i) for i in (1,) for _ in ()]
+            print(b)  # E: undefined_name
+            [(c := i) if flag else (c := 2) for i in (1,)]
+            assert_type(c, Literal[1, 2])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_lazy_generator(self):
+        from typing_extensions import Literal, assert_type
+
+        def f():
+            x = 0
+            gen = ((x := i) for i in (1,))
+            assert_type(x, Literal[0])
+            next(gen)
+            assert_type(x, Literal[1])
+            other = ((y := i) for i in (2,))
+            print(y)  # E: undefined_name
+            list(other)
+            assert_type(y, Literal[2])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_generator_iteration(self):
+        from typing_extensions import assert_type
+
+        def f(items: list[str]):
+            gen = ((x := item) for item in items)
+            for _ in gen:
+                assert_type(x, str)
+            print(x)  # E: possibly_undefined_name
+            gen2 = ((y := item) for item in items)
+            next(gen2)
+            assert_type(y, str)
+            next(((z := item) for item in items), None)
+            assert_type(z, str)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_generator_consumers(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(items: list[int]):
+            gen = ((x := item) for item in items)
+            if any(gen):
+                assert_type(x, int)
+            assert_type(x, int)
+
+            y = 0
+            tuple((y := item) for item in (1,) if False)
+            assert_type(y, Literal[0])
+            set((y := item) for item in (2,))
+            assert_type(y, Literal[2])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_deferred_arguments(self):
+        from collections.abc import Callable, Iterable
+
+        from typing_extensions import Literal, assert_type
+
+        def run(callback: Callable[[], None], *, values: Iterable[int]) -> None:
+            callback()
+            print(list(values))
+
+        def f(items: list[int]):
+            x = 0
+
+            def update() -> None:
+                nonlocal x
+                x = 1
+
+            alias = update
+            gen = ((y := item) for item in items)
+            assert_type(x, Literal[0])
+            run(alias, values=gen)
+            assert_type(x, Literal[1])
+            assert_type(y, int)
+            sum((z := item) for item in items)
+            assert_type(z, int)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_deferred_nonlocal(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(flag: bool):
+            x = 0
+
+            def update() -> None:
+                nonlocal x
+                x = 1
+
+            assert_type(x, Literal[0])
+            x = 2
+            assert_type(x, Literal[2])
+            update()
+            assert_type(x, Literal[1])
+
+            def maybe() -> None:
+                nonlocal x
+                if flag:
+                    return
+                x = 3
+
+            maybe()
+            assert_type(x, Literal[1, 3])
+
+            def choose() -> None:
+                nonlocal x
+                if flag:
+                    x = 4
+                    return
+                x = 5
+
+            choose()
+            assert_type(x, Literal[4, 5])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_generator_invalidates_narrowing(self):
+        from typing_extensions import assert_type
+
+        class Box:
+            value: str | None
+
+        def f(box: Box, boxes: list[Box]):
+            if box.value is not None:
+                gen = ((box := item) for item in boxes)
+                assert_type(box.value, str)
+                list(gen)
+                assert_type(box.value, str | None)
+
     @assert_passes(allow_import_failures=True)
     def test_module_scope_future_value_for_class_body_self_reference(self):
         class Capybara:
@@ -548,6 +706,40 @@ class TestScoping(TestNameCheckVisitorBase):
 
 
 class TestIf(TestNameCheckVisitorBase):
+    @assert_passes(
+        run_in_both_module_modes=True, settings={ErrorCode.value_always_true: False}
+    )
+    def test_conditional_writes(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(flag: bool):
+            x = 0
+            (x := 1) if False else 0
+            assert_type(x, Literal[0])
+            (y := 1) if True else 0
+            assert_type(y, Literal[1])
+            if False:
+                x = 2
+            assert_type(x, Literal[0])
+            (x := 3) if flag else 0
+            assert_type(x, Literal[0, 3])
+            (z := 4) if False else 0
+            print(z)  # E: undefined_name
+
+    @assert_passes(
+        run_in_both_module_modes=True, settings={ErrorCode.unreachable: True}
+    )
+    def test_dead_branch_checks(self):
+        from typing_extensions import Literal, assert_type
+
+        def f():
+            x = 0
+            if False:
+                x = missing  # E: unreachable  # E: undefined_name
+            assert_type(x, Literal[0])
+            (x := missing) if False else 0  # E: unreachable  # E: undefined_name
+            assert_type(x, Literal[0])
+
     @assert_passes()
     def test_basic(self):
         from typing_extensions import Literal
@@ -739,6 +931,44 @@ class TestTry(TestNameCheckVisitorBase):
 
 
 class TestLoops(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_branch_reached_on_later_iterations(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(items: list[bool], seen: bool):
+            started = False
+            x = 0
+            for item in items:
+                if started and not seen:
+                    seen = True
+                    x = 1
+                if item:
+                    started = True
+            assert_type(x, Literal[0, 1])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_skipped_loop(self):
+        from typing_extensions import Literal, assert_type
+
+        def f():
+            x = 0
+            while False:
+                x = 1
+                y = 2
+            else:
+                z = 3
+            assert_type(x, Literal[0])
+            print(y)  # E: undefined_name
+            assert_type(z, Literal[3])
+            for _ in ():
+                x = 4
+            assert_type(x, Literal[0])
+            while True:
+                break
+            else:
+                x = 5
+            assert_type(x, Literal[0])
+
     @assert_passes(settings={ErrorCode.possibly_undefined_name: False})
     def test_conditional_in_loop(self):
         from typing_extensions import Literal
@@ -837,8 +1067,8 @@ class TestLoops(TestNameCheckVisitorBase):
     def test_while(self):
         from typing_extensions import Literal
 
-        def capybara():
-            while bool():
+        def capybara(flag: bool):
+            while flag:
                 x = 3
                 assert_type(x, Literal[3])
             assert_is_value(
@@ -860,8 +1090,8 @@ class TestLoops(TestNameCheckVisitorBase):
     def test_while_else(self):
         from typing_extensions import Literal
 
-        def capybara():
-            while bool():
+        def capybara(flag: bool):
+            while flag:
                 x = 3
                 assert_type(x, Literal[3])
             else:
@@ -924,6 +1154,23 @@ def capybara():
     return 3
 """,
         )
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "y = 3; items.append(1)",
+            "items.append(1); y = 3",
+            "y: int = 3; items.append(1)",
+            "if items: y = 3",
+            "y = (\n        3\n    ); items.append(1)",
+            "y = '日本語'; pass",
+            "if items: \\\n        y = 3",
+        ],
+    )
+    def test_unused_on_shared_line(self, line):
+        code = f"def capybara(items):\n    {line}\n    return len(items)\n"
+        self.assert_fails(ErrorCode.unused_variable, code)
+        self.assert_is_changed(code, code)
 
     @assert_passes()
     def test_unused_then_used(self):
@@ -994,6 +1241,20 @@ def capybara():
 
 
 class TestUnusedVariableComprehension(TestNameCheckVisitorBase):
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "items.append(1); return [None for i in range(10)]",
+            "if items: return [None for i in range(10)]",
+            "items.append('日本語'); return [None for i in range(10)]",
+            "if items: \\\n        return [None for i in range(10)]",
+        ],
+    )
+    def test_unused_comprehension_on_shared_line(self, line):
+        code = f"def capybara(items):\n    {line}\n"
+        self.assert_fails(ErrorCode.unused_variable, code)
+        self.assert_is_changed(code, code)
+
     @assert_passes()
     def test_comprehension(self):
         def single_unused():
@@ -2675,3 +2936,41 @@ class TestNestedAttributeNarrowing(TestNameCheckVisitorBase):
             if x[0] is None:
                 return
             any(assert_type(x[0], str) for _ in ["foo"])
+
+
+class TestDeferredAssignments(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_generator_writing_nonlocal(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(items: list[int]):
+            x = 0
+
+            def update() -> None:
+                nonlocal x
+                gen = ((x := item) for item in items)
+                list(gen)
+
+            assert_type(x, Literal[0])
+            update()
+            assert_type(x, int)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_alternative_callbacks(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(flag: bool):
+            x = 0
+
+            def first() -> None:
+                nonlocal x
+                x = 1
+
+            def second() -> None:
+                nonlocal x
+                x = 2
+
+            callback = first if flag else second
+            assert_type(x, Literal[0])
+            callback()
+            assert_type(x, Literal[1, 2])

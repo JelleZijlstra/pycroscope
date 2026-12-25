@@ -1,0 +1,1 @@
+- Preserve possible NaN matches when narrowing membership by object identity.

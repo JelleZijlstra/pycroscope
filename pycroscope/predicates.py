@@ -193,13 +193,26 @@ class InPredicate:
             else:
                 if not result:
                     return None
+        # Iterating over the container misses substrings and binary subsequences.
+        elif positive and isinstance(self.pattern_vals, str):
+            return value
+        elif (
+            positive
+            and isinstance(self.pattern_vals, (bytes, bytearray))
+            and not (isinstance(inner_value, TypedValue) and inner_value.typ is int)
+        ):
+            return value
         elif positive:
-            acceptable_values = [
-                match
-                for pattern_val in self.pattern_vals
-                if (match := EqualsPredicate(pattern_val, self.ctx)(value, True))
-                is not None
-            ]
+            acceptable_values = []
+            for pattern_val in self.pattern_vals:
+                match = EqualsPredicate(pattern_val, self.ctx)(value, True)
+                if match is None:
+                    # Membership also matches by identity, even for NaN.
+                    match = EqualsPredicate(pattern_val, self.ctx, use_is=True)(
+                        value, True
+                    )
+                if match is not None:
+                    acceptable_values.append(match)
             if acceptable_values:
                 return unite_values(*acceptable_values)
             else:

@@ -4,6 +4,18 @@ from .test_node_visitor import assert_passes
 
 
 class TestPatma(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_pattern_reachable_on_later_iterations(self):
+        def f(items: list[int]):
+            choice = "first"
+            for item in items:
+                match choice:
+                    case "later":
+                        print(item)
+                    case "first":
+                        pass
+                choice = "later"
+
     @assert_passes()
     def test_singletons(self):
         from typing import Literal
