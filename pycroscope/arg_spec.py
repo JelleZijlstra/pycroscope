@@ -381,12 +381,16 @@ def _make_annotations_context(
     callable_obj: object | None = None,
     *,
     owner: ClassKey | None = None,
+    alias_source_context: CanAssignContext | None = None,
 ) -> AnnotationsContext:
     if owner is None:
         owner = _get_callable_owner(callable_obj)
     active_type_params = ActiveTypeParams()
     ctx = AnnotationsContext(
-        globals=globals, self_key=owner, active_type_params=active_type_params
+        globals=globals,
+        self_key=owner,
+        active_type_params=active_type_params,
+        alias_source_context=alias_source_context,
     )
     if owner is not None:
         add_runtime_type_param_scope(ctx, owner, owner)
@@ -672,7 +676,10 @@ class ArgSpecCache:
                 returns = type_from_runtime(
                     sig.return_annotation,
                     ctx=_make_annotations_context(
-                        func_globals, function_object, owner=owner_for_self
+                        func_globals,
+                        function_object,
+                        owner=owner_for_self,
+                        alias_source_context=self.ctx,
                     ),
                 )
                 has_return_annotation = True
@@ -745,7 +752,10 @@ class ArgSpecCache:
         wrapped_return = type_from_runtime(
             sig.return_annotation,
             ctx=_make_annotations_context(
-                func_globals, function_object, owner=owner_for_self
+                func_globals,
+                function_object,
+                owner=owner_for_self,
+                alias_source_context=self.ctx,
             ),
         )
         if inspect.isasyncgenfunction(wrapped):
@@ -823,7 +833,10 @@ class ArgSpecCache:
         ):
             kind = ParameterKind.PARAM_SPEC
             ctx = _make_annotations_context(
-                func_globals, function_object, owner=owner_for_self
+                func_globals,
+                function_object,
+                owner=owner_for_self,
+                alias_source_context=self.ctx,
             )
             type_param = make_type_param(typ.param_spec, ctx=ctx)
             assert isinstance(type_param, ParamSpecParam)
@@ -845,7 +858,10 @@ class ArgSpecCache:
         if parameter.annotation is not inspect.Parameter.empty:
             kind = ParameterKind(parameter.kind)
             ctx = _make_annotations_context(
-                func_globals, function_object, owner=owner_for_self
+                func_globals,
+                function_object,
+                owner=owner_for_self,
+                alias_source_context=self.ctx,
             )
             expr = annotation_expr_from_runtime(parameter.annotation, ctx=ctx)
             return translate_vararg_type(kind, expr, self.ctx)
