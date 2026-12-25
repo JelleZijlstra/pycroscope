@@ -23,7 +23,7 @@ Other subtleties implemented here:
 import builtins
 import contextlib
 import enum
-from ast import AST
+from ast import AST, Name
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import AbstractContextManager
@@ -50,6 +50,7 @@ from .value import (
     CanAssignContext,
     CanAssignError,
     ConstraintExtension,
+    Extension,
     KnownValue,
     MultiValuedValue,
     NotValue,
@@ -178,6 +179,18 @@ class VarnameWithOrigin:
 
 
 SubScope = dict[Varname, list[Node]]
+
+
+@dataclass(frozen=True)
+class DeferredAssignment(Extension):
+    """Enclosing-scope writes deferred until a call or iteration."""
+
+    scope_node: Node
+    name: str
+    definitions: tuple[Node, ...]
+    always: bool
+    on_yield: bool = False
+
 
 # Type for Constraint.value if constraint type is predicate
 # PredicateFunc = Callable[[Value, bool], Value | None]
@@ -1306,6 +1319,7 @@ class FunctionScope(Scope):
     referencing_value_vars: dict[Varname, Value]
     accessed_from_special_nodes: builtins.set[Varname]
     current_loop_scopes: list[SubScope]
+    return_scopes: list[SubScope]
 
     def __init__(
         self,
@@ -1332,6 +1346,7 @@ class FunctionScope(Scope):
         # are ignored when looking at unused variables.
         self.accessed_from_special_nodes = set()
         self.current_loop_scopes = []
+        self.return_scopes = []
 
     def add_constraint(
         self, abstract_constraint: AbstractConstraint, node: Node, state: VisitorState
@@ -1377,6 +1392,135 @@ class FunctionScope(Scope):
         if not isinstance(self.referencing_value_vars.get(name), ReferencingValue):
             self.name_to_all_definition_nodes.setdefault(name, set())
 
+    def record_return(self) -> None:
+        # Keep only nonlocal bindings. An early return before a nonlocal
+        # declaration still contributes an exit with no writes.
+        self.return_scopes.append(
+            {
+                name: definitions
+                for name, definitions in self.name_to_current_definition_nodes.items()
+                if isinstance(self.referencing_value_vars.get(name), ReferencingValue)
+            }
+        )
+
+    def nonlocal_assignments(self) -> list[DeferredAssignment]:
+        """Collect the writes that can reach a normal return, including fallthrough."""
+        assignments = []
+        for name, ref in self.referencing_value_vars.items():
+            if not (
+                isinstance(name, str)
+                and isinstance(ref, ReferencingValue)
+                and isinstance(ref.scope, FunctionScope)
+            ):
+                continue
+            exits = self.return_scopes
+            if LEAVES_SCOPE not in self.name_to_current_definition_nodes:
+                exits = [*exits, self.name_to_current_definition_nodes]
+            # Resolve constraints separately so an exit with no write
+            # contributes None even if another exit did assign the name.
+            origins = uniq_chain(
+                self._resolve_origin([node])
+                for scope in exits
+                for node in scope.get(name, [_UNINITIALIZED])
+            )
+            writes = tuple(node for node in origins if node is not None)
+            if writes:
+                assignments.append(
+                    DeferredAssignment(
+                        ref.scope.scope_node, name, writes, None not in origins
+                    )
+                )
+        return assignments
+
+    def generator_assignments(
+        self, consumed: SubScope, yielded: SubScope
+    ) -> list[DeferredAssignment]:
+        assignments = []
+        for name, definitions in consumed.items():
+            if not isinstance(name, str):
+                continue
+            before = self.name_to_current_definition_nodes.get(name, [])
+            writes = tuple(
+                node
+                for node in definitions
+                if isinstance(node, Name) and node not in before
+            )
+            if writes:
+                assignments.append(
+                    DeferredAssignment(
+                        self.scope_node,
+                        name,
+                        writes,
+                        all(node in writes for node in definitions),
+                        all(node in writes for node in yielded[name]),
+                    )
+                )
+        return assignments
+
+    def defer_assignments(
+        self, node: Node, assignments: Sequence[DeferredAssignment]
+    ) -> None:
+        if node in self.definition_node_to_value:
+            self.definition_node_to_value[node] = annotate_value(
+                self.definition_node_to_value[node], assignments
+            )
+
+    def apply_deferred_assignments(
+        self, alternatives: Sequence[Sequence[DeferredAssignment]], *, at_call: bool
+    ) -> AbstractConstraint:
+        def apply(assignments: Sequence[DeferredAssignment]) -> AbstractConstraint:
+            return AndConstraint.make(
+                self._apply_deferred_assignment(assignment, at_call=at_call)
+                for assignment in assignments
+                if assignment.scope_node is self.scope_node
+            )
+
+        if len(alternatives) == 1:
+            return apply(alternatives[0])
+        # Only one member of a union runs. Join its possible effects just
+        # as for the branches of an if statement.
+        scopes = []
+        constraints = []
+        for assignments in alternatives:
+            with self.subscope() as scope:
+                constraints.append(apply(assignments))
+                scopes.append(scope)
+        self.combine_subscopes(scopes)
+        return OrConstraint.make(constraints)
+
+    def _apply_deferred_assignment(
+        self, assignment: DeferredAssignment, *, at_call: bool
+    ) -> AbstractConstraint:
+        """At calls assume a yield. Explicit loops also have a zero-item path."""
+        name = assignment.name
+        definitions = list(assignment.definitions)
+        # A generator can itself assign to a nonlocal in a nested function.
+        ref = self.referencing_value_vars.get(name)
+        if isinstance(ref, ReferencingValue) and isinstance(ref.scope, FunctionScope):
+            for node in definitions:
+                ref.scope._record_nonlocal_write(
+                    name, node, self.definition_node_to_value[node]
+                )
+        definite = assignment.always or (at_call and assignment.on_yield)
+        if not definite:
+            definitions.extend(
+                self.name_to_current_definition_nodes.get(name, [_UNINITIALIZED])
+            )
+        self.name_to_current_definition_nodes[name] = definitions
+        for composite in self.name_to_composites[name]:
+            self.name_to_current_definition_nodes[composite] = []
+        if not assignment.on_yield or definite:
+            return NULL_CONSTRAINT
+        value = unite_values(
+            *(self.definition_node_to_value[node] for node in assignment.definitions)
+        )
+        return Constraint(
+            VarnameWithOrigin(name, self._resolve_origin(definitions)),
+            ConstraintType.is_value_object,
+            True,
+            value,
+        )
+
     def _resolve_origin(self, definers: Iterable[Node]) -> frozenset[Node]:
         seen = set()
         pending = set(definers)
@@ -1409,14 +1553,22 @@ class FunctionScope(Scope):
             return EMPTY_ORIGIN
         ref_var = self.referencing_value_vars[varname]
         if isinstance(ref_var, ReferencingValue):
-            ref_var.scope.set(ref_var.name, value, node, state)
             # Mark anything set through a ReferencingValue as special access; this disables unused
             # variable errors. We can't reliably find out that a nonlocal variable is unused.
             if isinstance(ref_var.scope, FunctionScope):
-                ref_var.scope.accessed_from_special_nodes.add(varname)
+                ref_var.scope._record_nonlocal_write(varname, node, value)
+            else:
+                ref_var.scope.set(ref_var.name, value, node, state)
             self.accessed_from_special_nodes.add(varname)
         self.name_to_all_definition_nodes[varname].add(node)
         return self.set_in_subscope(varname, value, node)
+
+    def _record_nonlocal_write(self, name: Varname, node: Node, value: Value) -> None:
+        # Keep these definitions available to nested reads without
+        # changing which definitions reach the next outer statement.
+        self.accessed_from_special_nodes.add(name)
+        self.name_to_all_definition_nodes[name].add(node)
+        self.definition_node_to_value[node] = value
 
     def set_in_subscope(
         self, varname: Varname, value: Value, node: Node
