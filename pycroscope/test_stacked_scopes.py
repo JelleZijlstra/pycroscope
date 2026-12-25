@@ -594,7 +594,7 @@ class TestScoping(TestNameCheckVisitorBase):
 
     @assert_passes(run_in_both_module_modes=True)
     def test_generator_iteration(self):
-        from typing_extensions import Literal, assert_type
+        from typing_extensions import assert_type
 
         def f(items: list[str]):
             gen = ((x := item) for item in items)
@@ -604,9 +604,8 @@ class TestScoping(TestNameCheckVisitorBase):
             gen2 = ((y := item) for item in items)
             next(gen2)
             assert_type(y, str)
-            z = 0
             next(((z := item) for item in items), None)
-            assert_type(z, Literal[0] | str)
+            assert_type(z, str)
 
     @assert_passes(run_in_both_module_modes=True)
     def test_generator_consumers(self):
@@ -616,13 +615,75 @@ class TestScoping(TestNameCheckVisitorBase):
             gen = ((x := item) for item in items)
             if any(gen):
                 assert_type(x, int)
-            print(x)  # E: possibly_undefined_name
+            assert_type(x, int)
 
             y = 0
             tuple((y := item) for item in (1,) if False)
             assert_type(y, Literal[0])
             set((y := item) for item in (2,))
             assert_type(y, Literal[2])
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_deferred_arguments(self):
+        from collections.abc import Callable, Iterable
+
+        from typing_extensions import Literal, assert_type
+
+        def run(callback: Callable[[], None], *, values: Iterable[int]) -> None:
+            callback()
+            print(list(values))
+
+        def f(items: list[int]):
+            x = 0
+
+            def update() -> None:
+                nonlocal x
+                x = 1
+
+            alias = update
+            gen = ((y := item) for item in items)
+            assert_type(x, Literal[0])
+            run(alias, values=gen)
+            assert_type(x, Literal[1])
+            assert_type(y, int)
+            sum((z := item) for item in items)
+            assert_type(z, int)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_deferred_nonlocal(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(flag: bool):
+            x = 0
+
+            def update() -> None:
+                nonlocal x
+                x = 1
+
+            assert_type(x, Literal[0])
+            x = 2
+            assert_type(x, Literal[2])
+            update()
+            assert_type(x, Literal[1])
+
+            def maybe() -> None:
+                nonlocal x
+                if flag:
+                    return
+                x = 3
+
+            maybe()
+            assert_type(x, Literal[1, 3])
+
+            def choose() -> None:
+                nonlocal x
+                if flag:
+                    x = 4
+                    return
+                x = 5
+
+            choose()
+            assert_type(x, Literal[4, 5])
 
     @assert_passes(run_in_both_module_modes=True)
     def test_generator_invalidates_narrowing(self):
@@ -2875,3 +2936,41 @@ class TestNestedAttributeNarrowing(TestNameCheckVisitorBase):
             if x[0] is None:
                 return
             any(assert_type(x[0], str) for _ in ["foo"])
+
+
+class TestDeferredAssignments(TestNameCheckVisitorBase):
+    @assert_passes(run_in_both_module_modes=True)
+    def test_generator_writing_nonlocal(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(items: list[int]):
+            x = 0
+
+            def update() -> None:
+                nonlocal x
+                gen = ((x := item) for item in items)
+                list(gen)
+
+            assert_type(x, Literal[0])
+            update()
+            assert_type(x, int)
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_alternative_callbacks(self):
+        from typing_extensions import Literal, assert_type
+
+        def f(flag: bool):
+            x = 0
+
+            def first() -> None:
+                nonlocal x
+                x = 1
+
+            def second() -> None:
+                nonlocal x
+                x = 2
+
+            callback = first if flag else second
+            assert_type(x, Literal[0])
+            callback()
+            assert_type(x, Literal[1, 2])

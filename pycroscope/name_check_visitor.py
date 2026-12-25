@@ -211,9 +211,9 @@ from .stacked_scopes import (
     CompositeIndex,
     Constraint,
     ConstraintType,
+    DeferredAssignment,
     EquivalentConstraint,
     FunctionScope,
-    GeneratorAssignment,
     ModuleScope,
     OrConstraint,
     PredicateProvider,
@@ -7661,6 +7661,12 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             ):
                 result = self._visit_function_body(info)
 
+        # The function was bound before checking its body for recursion.
+        # Attach its writes now so aliases carry them to the call site.
+        scope = self.scopes.current_scope()
+        if result.deferred_assignments and isinstance(scope, FunctionScope):
+            scope.defer_assignments(node, result.deferred_assignments)
+
         self.check_typeis(info)
 
         if (
@@ -8964,8 +8970,11 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 else:
                     self._generic_visit_list(node.body)
                 scope.get_local(LEAVES_SCOPE, node, self.state, can_assign_ctx=self)
+            assignments = scope.nonlocal_assignments()
             if is_collecting:
-                return FunctionResult(is_generator=self.is_generator)
+                return FunctionResult(
+                    is_generator=self.is_generator, deferred_assignments=assignments
+                )
 
             # otherwise we may end up using results from the last yield (generated during the
             # collect state) to evaluate the first one visited during the check state
@@ -8989,9 +8998,11 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 )
 
             self._check_function_unused_vars(scope)
-            return self._compute_return_type(
+            result = self._compute_return_type(
                 node, return_values, return_set, function_info, params
             )
+            result.deferred_assignments = assignments
+            return result
 
     def _compute_return_type(
         self,
@@ -11465,6 +11476,11 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         else:
             value = self.visit(node.value)
         self.return_values.append(value)
+        if self._is_collecting() and self.scopes.is_nested_function():
+            scope = self.scopes.current_scope()
+            assert isinstance(scope, FunctionScope)
+            if scope is not self._skipped_scope:
+                scope.record_return()
         self._set_name_in_scope(LEAVES_SCOPE, node, AnyValue(AnySource.marker))
         if (
             self.expected_return_value is NO_RETURN_VALUE
@@ -11714,17 +11730,26 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
             self._generic_visit_list(orelse)
         self.scopes.combine_subscopes([body_scope, else_scope])
 
-    def consume_generator(self, value: Value) -> AbstractConstraint:
-        if not isinstance(value, AnnotatedValue):
+    def _apply_deferred_assignments(
+        self, value: Value, *, at_call: bool
+    ) -> AbstractConstraint:
+        if not isinstance(value, (AnnotatedValue, MultiValuedValue)):
+            return NULL_CONSTRAINT
+        alternatives = [
+            (
+                list(member.get_metadata_of_type(DeferredAssignment))
+                if isinstance(member, AnnotatedValue)
+                else []
+            )
+            for member in flatten_values(value)
+        ]
+        if not any(alternatives):
             return NULL_CONSTRAINT
         binding = self._containing_function_scope()
         if binding is None:
             return NULL_CONSTRAINT
-        return AndConstraint.make(
-            binding.consume_generator(assignment)
-            for assignment in value.get_metadata_of_type(GeneratorAssignment)
-            if assignment.scope_node is binding.scope_node
-        )
+
+        return binding.apply_deferred_assignments(alternatives, at_call=at_call)
 
     def _member_value_of_iterator(
         self, node: ast.AST, is_async: bool = False
@@ -11743,7 +11768,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 return AnyValue(AnySource.error), NULL_CONSTRAINT
             return value, NULL_CONSTRAINT
         iterated = composite.value
-        on_yield = self.consume_generator(iterated)
+        on_yield = self._apply_deferred_assignments(iterated, at_call=False)
         result = concrete_values_from_iterable(iterated, self)
         if isinstance(result, CanAssignError):
             self._show_error_if_checking(
@@ -15883,6 +15908,13 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         return_value = self.check_call(
             node, callee_wrapped, args, keywords, allow_call=self.in_annotation
         )
+        # Optimistically assume the callee invokes callbacks and consumes
+        # generators. All argument expressions must be evaluated first.
+        self._apply_deferred_assignments(callee_wrapped, at_call=True)
+        for arg in args:
+            self._apply_deferred_assignments(arg.value, at_call=True)
+        for _, arg in keywords:
+            self._apply_deferred_assignments(arg.value, at_call=True)
         definite_value = _evaluate_runtime_environment_call(
             callee_wrapped, args, keywords
         )
