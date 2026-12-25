@@ -379,6 +379,7 @@ if sys.version_info >= (3, 14):
 _UNSET = object()
 
 _AST_TYPE_ALIAS = getattr(ast, "TypeAlias", None)
+_AST_COALESCE = getattr(ast, "Coalesce", None)
 
 _TValueResult = TypeVar("_TValueResult")
 
@@ -3708,7 +3709,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         return LEAVES_SCOPE in scope
 
     def _is_write_ctx(self, ctx: ast.AST) -> bool:
-        return isinstance(ctx, (ast.Store, ast.Param))
+        return isinstance(ctx, ast.Store)
 
     def _is_read_ctx(self, ctx: ast.AST) -> bool:
         return isinstance(ctx, (ast.Load, ast.Del))
@@ -10395,19 +10396,24 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
 
     # Operations
 
+    def _collecting_loop(self) -> bool:
+        # The first pass hasn't seen assignments that may change a variable
+        # on later iterations. Keep both paths for variable-dependent tests.
+        scope = self.scopes.current_scope()
+        return (
+            self._is_collecting()
+            and isinstance(scope, FunctionScope)
+            and bool(scope.current_loop_scopes)
+        )
+
     def _branch_truth(self, value: Value) -> bool | None:
         truth = _extract_unreachable_condition_value(value)
-        if truth is not None and self._is_collecting():
-            # On the first pass through a loop we haven't seen assignments
-            # that can change a condition on the next iteration. Keep both
-            # paths for conditions that depend on a variable.
-            scope = self.scopes.current_scope()
-            if (
-                isinstance(scope, FunctionScope)
-                and scope.current_loop_scopes
-                and extract_constraints(value) is not NULL_CONSTRAINT
-            ):
-                return None
+        if (
+            truth is not None
+            and self._collecting_loop()
+            and extract_constraints(value) is not NULL_CONSTRAINT
+        ):
+            return None
         return truth
 
     def _branch_scopes(self) -> tuple[Scope, ...]:
@@ -10443,7 +10449,53 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 stack.enter_context(scope.subscope())
             yield
 
+    def _visit_coalesce(self, node: ast.BoolOp) -> Value:
+        values = []
+        skipped = False
+        with contextlib.ExitStack() as stack:
+            for i, operand in enumerate(node.values):
+                item = self.composite_from_node(operand)
+                if i == len(node.values) - 1:
+                    if not skipped:
+                        values.append(item.value)
+                    break
+
+                # Only None continues to the next operand. The selected
+                # value need not support a truth test.
+                is_none = Constraint(
+                    item.varname, ConstraintType.intersect_with, True, KnownNone
+                )
+                if skipped:
+                    self.add_constraint(operand, is_none)
+                    continue
+
+                may_change = item.varname is not None and self._collecting_loop()
+                if (
+                    not may_change
+                    and constrain_value(item.value, is_none, ctx=self)
+                    is NO_RETURN_VALUE
+                ):
+                    values.append(item.value)
+                    skipped = True
+                    stack.enter_context(self._discard_writes())
+                    self.add_constraint(operand, is_none)
+                    self._show_error_if_checking(
+                        node.values[i + 1], error_code=ErrorCode.unreachable
+                    )
+                    continue
+
+                selected = constrain_value(item.value, is_none.invert(), ctx=self)
+                if not may_change and selected is NO_RETURN_VALUE:
+                    self.add_constraint(operand, is_none)
+                else:
+                    values.append(selected)
+                    self._enter_short_circuit(stack, operand, is_none)
+        return unite_values(*values, ctx=self)
+
     def visit_BoolOp(self, node: ast.BoolOp) -> Value:
+        if _AST_COALESCE is not None and isinstance(node.op, _AST_COALESCE):
+            return self._visit_coalesce(node)
+
         is_and = isinstance(node.op, ast.And)
         out_constraints = []
         values = []

@@ -1,8 +1,10 @@
 # static analysis: ignore
+import ast
+
 from .error_code import ErrorCode
 from .name_check_visitor import DisallowCallsToDunders
 from .test_name_check_visitor import TestNameCheckVisitorBase
-from .test_node_visitor import assert_passes
+from .test_node_visitor import assert_passes, skip_if
 from .value import AnySource, AnyValue, KnownValue, assert_is_value
 
 
@@ -92,6 +94,262 @@ class TestBinOps(TestNameCheckVisitorBase):
 
 
 class TestBoolOp(TestNameCheckVisitorBase):
+    @skip_if(not hasattr(ast, "Coalesce"))
+    def test_coalesce(self):
+        self.assert_passes(
+            """
+            from types import NotImplementedType
+            from typing import Literal, assert_type
+
+            def missing(x: None) -> Literal["ok"]:
+                return "ok"
+
+            def capybara(x: Literal[0] | None) -> str:
+                assert_type(0 ?? 7, Literal[0])
+                assert_type(None ?? False ?? 7, Literal[False])
+                assert_type(x ?? missing(x), Literal[0, "ok"])
+                assert_type(x, Literal[0] | None)
+                return x ?? "fallback"  # E: incompatible_return_value
+
+            def control(x: Literal[0] | None) -> str:
+                return x or "fallback"
+
+            def no_bool() -> NotImplementedType:
+                return NotImplemented ?? 7
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_if(not hasattr(ast, "Coalesce"))
+    def test_coalesce_scopes(self):
+        self.assert_passes(
+            """
+            from typing import Literal, Never, assert_type
+            from types import NoneType
+
+            def chains(x: Literal[0] | None, y: Literal[""] | None):
+                z = 0
+                assert_type(x ?? y ?? (z := 7), Literal[0, "", 7])
+                assert_type(x, Literal[0] | None)
+                assert_type(y, Literal[""] | None)
+                assert_type(z, Literal[0, 7])
+
+            def skipped():
+                z = 0
+                assert_type(1 ?? (z := 7), Literal[1])
+                assert_type(z, Literal[0])
+                assert_type(None ?? (z := 7), Literal[7])
+                assert_type(z, Literal[7])
+
+            def maybe_skipped(x: int | None):
+                x ?? (w := 7)
+                print(w)  # E: possibly_undefined_name
+
+            def narrowed(x: str | None):
+                assert_type(x ?? (x := "b"), str)
+                assert_type(x, str)
+
+            def nothing(x: NoneType):
+                assert_type(x ?? 4, Literal[4])
+
+            def never(x: Never):
+                assert_type(x ?? 4, Never)
+
+            class Bad:
+                def __bool__(self) -> Never:
+                    raise RuntimeError
+
+            def no_bool(x: Bad):
+                assert_type(x ?? 4, Bad)
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_if(not hasattr(ast, "Coalesce"))
+    def test_coalesce_skipped_bindings(self):
+        self.assert_passes(
+            """
+            from typing import Generator, Literal, assert_type
+
+            x: int = 7
+
+            def shadow():
+                1 ?? (x := 0)
+                print(x)  # E: undefined_name
+
+            def preceding():
+                print(x)  # E: undefined_name
+                1 ?? (x := 0)
+
+            def default():
+                1 ?? (lambda a=(x := 0): a)
+                print(x)  # E: undefined_name
+
+            def comprehension():
+                1 ?? [(x := i) for i in (1,)]
+                print(x)  # E: undefined_name
+
+            def inside_comprehension():
+                [i ?? (x := 0) for i in (1,)]
+                print(x)  # E: undefined_name
+
+            def lambda_body():
+                1 ?? (lambda: ((x := 0), x))
+                assert_type(x, int)
+
+            def explicit_global():
+                global x
+                1 ?? (x := "skipped")
+                assert_type(x, int)
+
+            def explicit_nonlocal():
+                y = 7
+                def inner():
+                    nonlocal y
+                    1 ?? (y := "skipped")
+                    assert_type(y, Literal[7])
+                inner()
+                assert_type(y, Literal[7])
+
+            def skipped_then_nonlocal():
+                1 ?? (x := 0)
+                def inner():
+                    nonlocal x
+                    x = 8
+
+            def conditional_write(b: bool):
+                1 ?? (x := 0)
+                if b:
+                    x = 8
+                print(x)  # E: possibly_undefined_name
+
+            def conditional_skip(b: bool):
+                if b:
+                    1 ?? (x := 0)
+                print(x)  # E: undefined_name
+
+            def generator() -> Generator[int, None, None]:
+                1 ?? (yield 7)
+                return None
+
+            def generator_from() -> Generator[int, None, str]:
+                1 ?? (yield from (7,))
+                return "done"
+
+            def lambda_generator() -> int:
+                1 ?? (lambda: (yield 7))
+                return 7
+
+            def assigned(x: int):
+                1 ?? (x := "skipped")  # E: incompatible_assignment
+                assert_type(x, int)
+
+            def assigned_later():
+                1 ?? (x := "skipped")
+                x = 7
+                assert_type(x, Literal[7])
+
+            def live_assignment():
+                None ?? (x := 0)
+                assert_type(x, Literal[0])
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_if(not hasattr(ast, "Coalesce"))
+    def test_coalesce_flow(self):
+        self.assert_passes(
+            """
+            from typing import Literal, Never, assert_type
+
+            def fail() -> Never:
+                raise RuntimeError
+
+            def require(x: str | None) -> str:
+                x ?? fail()
+                return x
+
+            def later_iteration(items: list[int | None]):
+                x = 0
+                z = 0
+                for item in items:
+                    x ?? (z := 1)
+                    x = item
+                assert_type(z, Literal[0, 1])
+
+            def comprehension(x: int | None):
+                y = 0
+                [x ?? (y := item) for item in (1,)]
+                assert_type(y, Literal[0, 1])
+
+            def callback(x: int | None):
+                y = 0
+                def update() -> int:
+                    nonlocal y
+                    y = 1
+                    return 1
+
+                0 ?? update()
+                assert_type(y, Literal[0])
+                x ?? update()
+                assert_type(y, Literal[0, 1])
+                None ?? update()
+                assert_type(y, Literal[1])
+
+            def generator(x: int | None, items: list[str]):
+                gen = ((y := item) for item in items)
+                0 ?? next(gen)
+                print(y)  # E: undefined_name
+                x ?? next(gen)
+                print(y)  # E: possibly_undefined_name
+                None ?? next(gen)
+                assert_type(y, str)
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_if(not hasattr(ast, "Coalesce"))
+    def test_coalesce_skipped_diagnostics(self):
+        self.assert_passes(
+            """
+            from typing import Literal, assert_type
+
+            def f():
+                x = 0
+                0 ?? ((x := 1), assert_type(x, Literal[1]))  # E: unreachable
+                assert_type(x, Literal[0])
+                False ?? missing  # E: unreachable  # E: undefined_name
+            """,
+            run_in_both_module_modes=True,
+            settings={ErrorCode.unreachable: True},
+            annotate=True,
+        )
+
+    @skip_if(not hasattr(ast, "Coalesce"))
+    def test_coalesce_typevars(self):
+        self.assert_passes(
+            """
+            from typing import TypeVar
+
+            U = TypeVar("U", bound=str | None)
+            V = TypeVar("V", str, None)
+            W = TypeVar("W", bound=str)
+
+            def missing(x: None) -> int:
+                return 7
+
+            def bad_bound(x: U) -> U:
+                return x ?? missing(x)  # E: incompatible_return_value
+
+            def bad_constrained(x: V) -> V:
+                return x ?? missing(x)  # E: incompatible_return_value
+
+            def good(x: W) -> W:
+                return x ?? missing(x)
+            """,
+            run_in_both_module_modes=True,
+        )
+
     @assert_passes()
     def test(self):
         from typing_extensions import Literal
