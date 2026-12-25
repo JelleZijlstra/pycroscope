@@ -4360,6 +4360,18 @@ class TestUnpacking(TestNameCheckVisitorBase):
 
 
 class TestUnusedIgnore(TestNameCheckVisitorBase):
+    def test_ignore_after_unicode_separator(self):
+        ignore = "    # static analysis: ignore[undefined_name]\n"
+        code = (
+            "def capybara(items):\n"
+            '    """Line\u2028separator."""\n'
+            f"{ignore}"
+            "    items.append(1)\n"
+            "    return len(items)\n"
+        )
+        self.assert_fails(ErrorCode.unused_ignore, code)
+        self.assert_is_changed(code, code.replace(ignore, ""))
+
     @assert_passes()
     def test_unused(self):
         def capybara(condition):

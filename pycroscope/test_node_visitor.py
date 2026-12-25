@@ -402,6 +402,12 @@ class TestHouseDivided(BaseNodeVisitorTester):
         self.assert_is_changed("50 / 2\n", "50 * 2\n")
         self.assert_is_changed("50 * 2\n", "50 ** 2\n")
 
+    def test_physical_lines(self):
+        prefix = "# section\f\n"
+        shared = prefix + "50 / 2; other()\n"
+        self.assert_is_changed(shared, shared)
+        self.assert_is_changed(prefix + "50 / 2\n", prefix + "50 * 2\n")
+
     def test_repeat(self):
         self.assert_is_changed("50 / 2\n", "50 ** 2\n", repeat=True)
 
