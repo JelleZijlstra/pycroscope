@@ -1,0 +1,105 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  background: Canvas;
+  color: CanvasText;
+}
+body {
+  margin: 0;
+}
+main {
+  max-width: 1200px;
+  margin: auto;
+  padding: 1.5rem;
+}
+header h1 {
+  margin: 0;
+  font-size: 1.8rem;
+}
+header p,
+.hint {
+  margin: 0.5rem 0;
+}
+.warning {
+  border-inline-start: 3px solid #c18421;
+  padding: 0.35rem 0.75rem;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin: 1rem 0;
+}
+button {
+  font: inherit;
+  padding: 0.45rem 0.8rem;
+  border: 1px solid GrayText;
+  border-radius: 0.3rem;
+}
+#run:not(:disabled) {
+  background: #1659a5;
+  color: white;
+}
+.panes {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 1.25rem;
+}
+label,
+h2 {
+  display: block;
+  margin: 0 0 0.6rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+textarea,
+pre {
+  box-sizing: border-box;
+  width: 100%;
+  border: 1px solid GrayText;
+  border-radius: 0.3rem;
+  padding: 0.8rem;
+  font:
+    0.9rem/1.5 ui-monospace,
+    monospace;
+  tab-size: 4;
+}
+textarea {
+  color: CanvasText;
+  background: Canvas;
+  min-height: 24rem;
+  resize: vertical;
+}
+pre {
+  min-height: 7rem;
+  max-height: 26rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+#diagnostics {
+  min-height: 12rem;
+}
+.hint,
+footer {
+  font-size: 0.85rem;
+  color: GrayText;
+}
+footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 1.5rem;
+}
+@media (max-width: 700px) {
+  main {
+    padding: 1rem;
+  }
+  .panes {
+    grid-template-columns: 1fr;
+  }
+  textarea {
+    min-height: 16rem;
+  }
+}

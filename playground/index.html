@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; worker-src blob:; base-uri 'none'; form-action 'none'; object-src 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <title>pycroscope playground</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>pycroscope playground</h1>
+        <p>Check a Python snippet in your browser, without a server.</p>
+        <p class="warning">
+          pycroscope executes your Python code to inspect runtime types. Only
+          run code you trust, especially when opening a shared link.
+        </p>
+      </header>
+      <div class="toolbar">
+        <button id="run" type="button">Run checker</button>
+        <button id="stop" type="button" disabled>Stop</button>
+        <button id="share" type="button">Copy link</button>
+        <span id="share-status" role="status"></span>
+      </div>
+      <div class="panes">
+        <section>
+          <label for="code">Python code</label>
+          <textarea
+            id="code"
+            spellcheck="false"
+            autocapitalize="off"
+            autocomplete="off"
+          ></textarea>
+          <p class="hint">
+            Ctrl/⌘ + Enter to run. Shared code is never run automatically.
+          </p>
+        </section>
+        <section aria-label="Results">
+          <h2>Diagnostics</h2>
+          <p id="status" role="status" aria-live="polite">Ready to check.</p>
+          <pre id="diagnostics" tabindex="0"></pre>
+          <h2>Runtime output</h2>
+          <pre id="output" tabindex="0"></pre>
+        </section>
+      </div>
+      <footer>
+        <a href="https://github.com/JelleZijlstra/pycroscope"
+          >Source on GitHub</a
+        >
+        <span>Python 3.14 · Pyodide</span>
+      </footer>
+    </main>
+  </body>
+</html>
