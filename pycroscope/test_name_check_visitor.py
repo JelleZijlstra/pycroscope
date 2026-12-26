@@ -4360,6 +4360,21 @@ class TestUnpacking(TestNameCheckVisitorBase):
 
 
 class TestUnusedIgnore(TestNameCheckVisitorBase):
+    def test_ignore_in_string(self):
+        for marker in (
+            "# static analysis: ignore",
+            "# static analysis: ignore[undefined_name]",
+        ):
+            code = f'def f():\n    return "{marker}"'
+            self.assert_passes(code)
+            self.assert_is_changed(f"{code}  {marker}\n", f"{code}  \n")
+
+    def test_ignore_in_multiline_string(self):
+        code = (
+            'def f():\n    return """\n# static analysis: ignore[undefined_name]\n"""\n'
+        )
+        self.assert_passes(code)
+
     def test_ignore_after_unicode_separator(self):
         ignore = "    # static analysis: ignore[undefined_name]\n"
         code = (
