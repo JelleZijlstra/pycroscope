@@ -20,11 +20,13 @@ import re
 import subprocess
 import sys
 import tempfile
+import tokenize
 from builtins import print as real_print
 from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
+from functools import cached_property
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal
@@ -321,18 +323,36 @@ class BaseNodeVisitor(ast.NodeVisitor):
             return False
         return False
 
+    @cached_property
+    def _comment_columns(self) -> dict[int, int]:
+        reader = io.StringIO(self.contents, newline=None).readline
+        return {
+            tok.start[0] - 1: tok.start[1]
+            for tok in tokenize.generate_tokens(reader)
+            if tok.type == tokenize.COMMENT
+        }
+
+    def _comment(self, i: int) -> str:
+        line = self._lines()[i]
+        if "#" not in line:
+            return ""
+        return line[self._comment_columns.get(i, len(line)) :]
+
     def get_unused_ignores(self) -> list[tuple[int, str]]:
         """Returns line numbers and lines that have unused ignore comments."""
         return [
             (i, line)
             for i, line in enumerate(self._lines())
-            if IGNORE_COMMENT in line and i not in self.used_ignores
+            if IGNORE_COMMENT in line
+            and i not in self.used_ignores
+            and IGNORE_COMMENT in self._comment(i)
         ]
 
     def show_errors_for_unused_ignores(self, error_code: ErrorCodeInstance) -> None:
         """Shows errors for any unused ignore comments."""
         for i, line in self.get_unused_ignores():
-            node = FakeNode(i + 1, line.index(IGNORE_COMMENT))
+            start = self._comment_columns[i]
+            node = FakeNode(i + 1, line.index(IGNORE_COMMENT, start))
             stripped = line.strip()
             if stripped == IGNORE_COMMENT or re.match(
                 rf"^{re.escape(IGNORE_COMMENT)}\[[^\s\]]+\]$", stripped
@@ -341,7 +361,8 @@ class BaseNodeVisitor(ast.NodeVisitor):
                 replacement = Replacement([i + 1], [])
             else:
                 rgx = re.compile(rf"{re.escape(IGNORE_COMMENT)}(\[[^\s\]]+\])?")
-                replacement = Replacement([i + 1], [rgx.sub("", line)])
+                fixed = line[:start] + rgx.sub("", line[start:])
+                replacement = Replacement([i + 1], [fixed])
             self.show_error(
                 node, error_code=error_code, replacement=replacement, obey_ignore=False
             )
@@ -352,8 +373,12 @@ class BaseNodeVisitor(ast.NodeVisitor):
             # file-level ignores are allowed to be blanket ignores
             return
         for i, line in enumerate(self._lines()):
-            if IGNORE_COMMENT in line and IGNORE_COMMENT + "[" not in line:
-                node = FakeNode(i + 1, line.index(IGNORE_COMMENT))
+            if IGNORE_COMMENT not in line:
+                continue
+            comment = self._comment(i)
+            if IGNORE_COMMENT in comment and IGNORE_COMMENT + "[" not in comment:
+                start = self._comment_columns[i]
+                node = FakeNode(i + 1, line.index(IGNORE_COMMENT, start))
                 self.show_error(node, error_code=error_code, obey_ignore=False)
 
     @classmethod
@@ -747,7 +772,7 @@ class BaseNodeVisitor(ast.NodeVisitor):
         lines = self._lines()
 
         if obey_ignore and lineno is not None:
-            this_line = lines[lineno - 1]
+            this_line = self._comment(lineno - 1)
             if (
                 re.search(f"{re.escape(ignore_comment)}(?!\\[)", this_line)
                 or error_code is not None
@@ -756,7 +781,11 @@ class BaseNodeVisitor(ast.NodeVisitor):
             ):
                 self.used_ignores.add(lineno - 1)
                 return
-            prev_line = lines[lineno - 2].strip()
+            prev_line = (
+                lines[lineno - 2].strip()
+                if lineno > 1 and self._comment(lineno - 2)
+                else ""
+            )
             if (
                 prev_line == ignore_comment
                 or error_code is not None

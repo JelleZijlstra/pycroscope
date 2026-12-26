@@ -214,6 +214,14 @@ class VeryStrictVisitor(BaseNodeVisitor):
 class TestVeryStrictVisitor(BaseNodeVisitorTester):
     visitor_cls = VeryStrictVisitor
 
+    def test_ignore_text_in_literals(self):
+        self.assert_fails(ErrorCode.no_strings, '"# type: ignore reason"')
+        self.assert_fails(ErrorCode.no_strings, '"# static analysis: ignore"')
+        self.assert_fails(ErrorCode.no_dicts, '{}; x = b"# dict: ignore"')
+
+    def test_no_previous_line(self):
+        self.assert_fails(ErrorCode.no_strings, '"x"\n# static analysis: ignore')
+
     @assert_passes()
     def test_fails(self):
         "string"  # E: no_strings
