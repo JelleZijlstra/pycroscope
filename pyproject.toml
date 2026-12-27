@@ -56,7 +56,7 @@ coverage = [
   "pytest-cov",
 ]
 release = [
-  "scriv==1.8.0",
+  "scriv==1.8.2",
 ]
 
 [tool.scriv]
