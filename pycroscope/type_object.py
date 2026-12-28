@@ -176,6 +176,11 @@ _BUILTIN_EQUALITY_TYPES: dict[type, tuple[type, ...]] = {
     memoryview: (bytes, bytearray, memoryview),
     set: (set, frozenset),
     frozenset: (set, frozenset),
+    # Mapping.__eq__ compares the items of any two mappings. MappingProxyType
+    # is only a virtual subclass, so it needs its own entry.
+    collections.abc.Mapping: (collections.abc.Mapping,),
+    types.MappingProxyType: (collections.abc.Mapping,),
+    collections.UserList: (list,),
 }
 
 

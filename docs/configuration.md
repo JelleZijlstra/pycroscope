@@ -65,7 +65,8 @@ Most configuration options can also be set on the command line. Run
 
 When two types are unrelated, pycroscope checks whether either class can
 compare equal to the other. For example, a `bytearray` can equal `bytes`.
-Pycroscope uses built-in rules for numbers, binary sequences, and sets.
+Pycroscope uses built-in rules for numbers, binary sequences, sets,
+mappings, and `collections.UserList`.
 For classes without a rule, a specific argument type on `__lt__` also
 provides evidence that equality is possible. An annotation of `object`
 alone gives no such information.
