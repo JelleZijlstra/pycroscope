@@ -1466,6 +1466,10 @@ def freshen_typevars_for_inference(value: Value) -> Value:
     return value.substitute_typevars(inference_map)
 
 
+class DeferredTypeAlias(Exception):
+    """The alias source is not yet available during name collection."""
+
+
 @dataclass
 class TypeAlias:
     evaluator: Callable[[], Value]
@@ -1486,6 +1490,8 @@ class TypeAlias:
             self.is_evaluating = True
             try:
                 self.evaluated_value = self.evaluator()
+            except DeferredTypeAlias:
+                return AnyValue(AnySource.inference)
             finally:
                 self.is_evaluating = False
         return self.evaluated_value

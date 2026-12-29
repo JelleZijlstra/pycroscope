@@ -870,6 +870,54 @@ class TestTypeAliasType(TestNameCheckVisitorBase):
             """)
 
     @skip_before((3, 12))
+    def test_lazy_alias_of_stub_generic(self):
+        self.assert_passes(
+            """
+            type A = slice[int | None, int | None, int | None]
+
+            def f(a: A | int) -> object:
+                return a
+
+            def g() -> object:
+                f("x")  # E: incompatible_argument
+                return f(1)
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 12))
+    def test_lazy_generic_alias_of_stub_generic(self):
+        self.assert_passes(
+            """
+            type A[T] = slice[T, T, T]
+
+            def f(a: A[int] | bytes) -> object:
+                return a
+
+            def g() -> object:
+                f("x")  # E: incompatible_argument
+                f(slice("x", "y", "z"))  # E: incompatible_argument
+                return f(slice(1, 2, 3))
+            """,
+            run_in_both_module_modes=True,
+        )
+
+    @skip_before((3, 12))
+    def test_forward_lazy_alias_of_stub_generic(self):
+        self.assert_passes("""
+            from __future__ import annotations
+
+            def f(a: A | bytes) -> A:
+                return a  # E: incompatible_return_value
+
+            def g() -> str:
+                f("x")  # E: incompatible_argument
+                return f(slice(1, 2, 3))  # E: incompatible_return_value
+
+            type A = slice[int, int, int]
+            """)
+
+    @skip_before((3, 12))
     def test_312_annotated_runtime_alias(self):
         self.assert_passes(
             """

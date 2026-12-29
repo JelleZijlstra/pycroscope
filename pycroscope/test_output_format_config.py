@@ -111,18 +111,25 @@ def test_unused_call_pattern_output(
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="PEP 695 syntax")
 @pytest.mark.parametrize("include_alias_call", [False, True])
+@pytest.mark.parametrize(
+    "alias_rhs,alias_arg",
+    [
+        ("int | list[A]", "[1, [2]]"),
+        ("slice[int | None, int | None, int | None]", "slice(1)"),
+    ],
+)
 def test_recursive_alias_unused_call_pattern_json(
-    tmp_path: Path, include_alias_call: bool
+    tmp_path: Path, include_alias_call: bool, alias_rhs: str, alias_arg: str
 ) -> None:
     source = tmp_path / "recursive.py"
     source.write_text(
-        "type A = int | list[A]\n"
+        f"type A = {alias_rhs}\n"
         "\n"
         "def f(a: A | bytes) -> None:\n"
         "    pass\n"
         "\n"
         "def g() -> None:\n"
-        "    f(bytes(1))\n" + ("    f([1, [2]])\n" if include_alias_call else ""),
+        "    f(bytes(1))\n" + (f"    f({alias_arg})\n" if include_alias_call else ""),
         encoding="utf-8",
     )
     unrelated = tmp_path / "unrelated.py"
@@ -163,3 +170,67 @@ def test_recursive_alias_unused_call_pattern_json(
         assert ".A" in description
         assert "(observed bytes)" in description
         assert description in result.stderr
+
+
+@pytest.mark.skipif(
+    not (3, 12) <= sys.version_info < (3, 15),
+    reason="Runtime slice subscription before Python 3.15",
+)
+@pytest.mark.parametrize("include_alias_source", [False, True])
+def test_stub_generic_alias_in_other_file(
+    tmp_path: Path, include_alias_source: bool
+) -> None:
+    aliases = tmp_path / "aliases.py"
+    aliases.write_text("type A = slice[int, int, int]\n", encoding="utf-8")
+    source = tmp_path / "consumer.py"
+    source.write_text(
+        "from aliases import A\n"
+        "\n"
+        "def f(a: A | bytes) -> None:\n"
+        "    pass\n"
+        "\n"
+        "def g() -> None:\n"
+        "    f(slice(1, 2, 3))\n"
+        "    f('wrong')\n",
+        encoding="utf-8",
+    )
+    unrelated = tmp_path / "unrelated.py"
+    unrelated.write_text("value: int = 'wrong'\n", encoding="utf-8")
+    config_path = tmp_path / "pyproject.toml"
+    _write_config(config_path, "concise")
+    report = tmp_path / "findings.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pycroscope",
+            "--config-file",
+            str(config_path),
+            "--find-unused-call-patterns",
+            "--json-output",
+            str(report),
+            *([str(aliases)] if include_alias_source else []),
+            str(source),
+            str(unrelated),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1, result.stderr
+    assert "Traceback" not in result.stderr
+    findings = json.loads(report.read_text(encoding="utf-8"))
+    assert any(finding["filename"] == str(unrelated) for finding in findings)
+    source_findings = [
+        finding for finding in findings if finding["filename"] == str(source)
+    ]
+    if include_alias_source:
+        assert len(source_findings) == 1
+        assert source_findings[0]["code"] == "incompatible_argument"
+    else:
+        assert any(
+            finding.get("code") == "invalid_annotation"
+            and "Cannot evaluate type alias A" in finding["description"]
+            for finding in source_findings
+        )

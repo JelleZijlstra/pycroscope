@@ -531,6 +531,9 @@ class Checker:
     )
     vnv_map: dict[str, VariableNameValue] = field(default_factory=dict)
     type_alias_cache: dict[object, TypeAlias] = field(default_factory=dict)
+    type_alias_sources: dict[object, TypeAlias] = field(
+        default_factory=dict, init=False, repr=False
+    )
     runtime_class_self_annotation_cache: dict[type, bool] = field(
         default_factory=dict, init=False, repr=False
     )
@@ -578,6 +581,9 @@ class Checker:
 
     def get_type_alias_cache(self) -> dict[object, TypeAlias]:
         return self.type_alias_cache
+
+    def get_type_alias_source(self, key: object) -> TypeAlias | None:
+        return self.type_alias_sources.get(key)
 
     def perform_final_checks(self) -> list[Failure]:
         return self.callable_tracker.check(
