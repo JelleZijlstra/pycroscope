@@ -42,6 +42,61 @@ class TestUnsafeOverlap(TestNameCheckVisitorBase):
             print(view == x, s == fs, fs == s)
 
     @assert_passes(run_in_both_module_modes=True)
+    def test_mapping_equality(self):
+        import os
+        from collections import ChainMap, OrderedDict, UserDict
+        from collections.abc import Iterator, Mapping
+        from types import MappingProxyType
+        from weakref import WeakValueDictionary
+
+        from typing_extensions import assert_type
+
+        class MyMapping(Mapping[str, int]):
+            def __getitem__(self, key: str) -> int:
+                return 1
+
+            def __iter__(self) -> Iterator[str]:
+                return iter(["a"])
+
+            def __len__(self) -> int:
+                return 1
+
+        def stdlib(
+            d: dict[str, int],
+            chain: ChainMap[str, int],
+            user: UserDict[str, int],
+            proxy: MappingProxyType[str, int],
+            env: dict[str, str],
+        ):
+            print(chain == d, d == chain, user == d, d != user)
+            print(proxy == d, d == proxy, proxy == chain, chain == user)
+            print(os.environ == env)
+
+        def weak(refs: WeakValueDictionary[str, MyMapping], d: dict[str, MyMapping]):
+            print(refs == d, d == refs)
+
+        def custom(m: MyMapping, d: dict[str, int], od: OrderedDict[str, int]):
+            print(m == d, od == m)
+            if m == {"a": 1}:
+                assert_type(m, MyMapping)
+            if m in ({"a": 1}, {"b": 2}):
+                assert_type(m, MyMapping)
+
+        def never_equal(m: MyMapping, d: dict[str, int], user: UserDict[str, int]):
+            print(m == [("a", 1)])  # E: unsafe_comparison
+            print(user == {"a"})  # E: unsafe_comparison
+            print(m is d)  # E: unsafe_comparison
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_user_list_equality(self):
+        from collections import UserList
+
+        def check(user: UserList[int], lst: list[int], tup: tuple[int, ...]):
+            print(user == lst, lst == user)
+            print(user == tup)  # E: unsafe_comparison
+            print(user is lst)  # E: unsafe_comparison
+
+    @assert_passes(run_in_both_module_modes=True)
     def test_configured_equality_types(self):
         from typing_extensions import Never, assert_type
 

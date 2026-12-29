@@ -1,0 +1,1 @@
+- Fix false `unsafe_comparison` errors when comparing different mapping classes, such as `ChainMap`, `UserDict`, `MappingProxyType`, or `os.environ` with a `dict`, and when comparing `UserList` with a `list`.
