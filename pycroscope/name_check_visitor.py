@@ -1380,7 +1380,8 @@ class ClassAttributeChecker:
         self.attributes_set[serialized].add(attr_name)
         if is_synthetic:
             self.inferred_attributes_set[serialized].add(attr_name)
-        self.merge_attribute_value(serialized, attr_name, value)
+        else:
+            self.merge_attribute_value(serialized, attr_name, value)
 
     def record_class_body_attribute(self, typ: ClassKey, attr_name: str) -> None:
         serialized = self.serialize_type(typ)
@@ -1487,7 +1488,9 @@ class ClassAttributeChecker:
             # We've seen this happen when we import different modules under the same name.
             return None
 
-    def get_attribute_value(self, typ: type, attr_name: str) -> Value:
+    def get_attribute_value(
+        self, typ: type, attr_name: str, default: Value = AnyValue(AnySource.inference)
+    ) -> Value:
         """Gets the current recorded value of the attribute."""
         for base_typ in get_mro(typ):
             serialized_base = self.serialize_type(base_typ)
@@ -1496,7 +1499,7 @@ class ClassAttributeChecker:
             value = self.attribute_values[serialized_base].get(attr_name)
             if value is not None:
                 return value
-        return AnyValue(AnySource.inference)
+        return default
 
     def check_attribute_reads(self) -> None:
         """Checks that all recorded attribute reads refer to valid attributes.
@@ -15816,7 +15819,18 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         return result
 
     def get_attribute_from_value(self, root_value: Value, attribute: str) -> Value:
-        return self.get_attribute(Composite(root_value), attribute)
+        value = self.get_attribute(Composite(root_value), attribute)
+        if (
+            value is UNINITIALIZED_VALUE
+            and self.attribute_checker is not None
+            and isinstance(root_value, TypedValue)
+            and isinstance(root_value.typ, type)
+        ):
+            # Attributes assigned on self do not exist on the runtime class.
+            return self.attribute_checker.get_attribute_value(
+                root_value.typ, attribute, default=UNINITIALIZED_VALUE
+            )
+        return value
 
     def _get_attribute_fallback(
         self, root_value: Value, attr: str, node: ast.AST, *, allow_error: bool = True
