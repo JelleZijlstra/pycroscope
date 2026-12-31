@@ -1,0 +1,1 @@
+- Recognize attributes assigned to `self` without a type annotation when checking whether a class matches a protocol. They were reported as missing, and `isinstance()` checks on final classes narrowed to `Never`.

@@ -586,6 +586,84 @@ class TestProtocol(TestNameCheckVisitorBase):
         ok: Proto = Good()
         bad: Proto = Bad()  # E: incompatible_assignment
 
+    @assert_passes(run_in_both_module_modes=True)
+    def test_unannotated_instance_attribute(self):
+        from typing import Protocol
+
+        from typing_extensions import ReadOnly
+
+        class Writable(Protocol):
+            value: int
+
+        class Readable(Protocol):
+            value: ReadOnly[int]
+
+        class Impl:
+            def __init__(self, value: int) -> None:
+                self.value = value
+
+        class Child(Impl):
+            pass
+
+        class WrongType:
+            def __init__(self) -> None:
+                self.value = "x"
+
+        def write(arg: Writable) -> None:
+            pass
+
+        def read(arg: Readable) -> None:
+            pass
+
+        def capybara(impl: Impl, child: Child, wrong_type: WrongType) -> None:
+            write(impl)
+            read(impl)
+            write(child)
+            read(child)
+            write(wrong_type)  # E: incompatible_argument
+            read(wrong_type)  # E: incompatible_argument
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_hasattr_does_not_provide_protocol_member(self):
+        from typing import Protocol
+
+        class Proto(Protocol):
+            value: int
+
+        class Impl:
+            pass
+
+        def want_proto(arg: Proto) -> None:
+            pass
+
+        def check(arg: Impl) -> None:
+            if hasattr(arg, "value"):
+                print(arg.value)
+
+        def capybara(arg: Impl) -> None:
+            want_proto(arg)  # E: incompatible_argument
+
+    @assert_passes(run_in_both_module_modes=True)
+    def test_narrow_final_class_with_unannotated_instance_attribute(self):
+        from typing import Protocol, final, runtime_checkable
+
+        from typing_extensions import Never, assert_type
+
+        @runtime_checkable
+        class Proto(Protocol):
+            value: int
+
+        @final
+        class Impl:
+            def __init__(self, value: int) -> None:
+                self.value = value
+
+        def capybara(arg: Impl) -> None:
+            if isinstance(arg, Proto):
+                assert_type(arg, Impl)
+            else:
+                assert_type(arg, Never)
+
     @assert_passes()
     def test_unannotated_protocol_classvar_override(self):
         from typing import ClassVar, Protocol
