@@ -16893,14 +16893,23 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
     def _record_synthetic_attr_set(
         self, node: ast.Attribute, root_value: Value
     ) -> None:
-        if not self._is_checking() or self.being_assigned is None:
+        initializer = self.being_assigned
+        if initializer is None:
             return
         if not self._is_current_method_receiver_node(node.value):
             return
         class_key = self._class_key_for_attribute_target(node, root_value)
         if class_key is None or class_key != self.current_class_key:
             return
-        if self._is_class_object_attribute_root(root_value) is False:
+        on_class = self._is_class_object_attribute_root(root_value) is not False
+        inferred_flag = (
+            not on_class
+            and self.ann_assign_type is None
+            and initializer.get_type() is bool
+        )
+        if self._is_collecting() and not inferred_flag:
+            return
+        if not on_class:
             class_type = self.checker.make_type_object(class_key)
             if class_type.is_protocol():
                 if class_type.get_declared_symbol(node.attr) is None:
@@ -16914,13 +16923,22 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
                 return
         class_type = self.checker.make_type_object(class_key)
         existing_symbol = class_type.get_declared_symbol(node.attr)
+        previous = existing_symbol.initializer if existing_symbol is not None else None
+        # A later write can affect an earlier read on the next call. Widen
+        # a flag during collection only when we see a different value.
+        if (
+            inferred_flag
+            and previous is not None
+            and previous.get_type() is bool
+            and previous != initializer
+        ):
+            initializer = TypedValue(bool)
+        elif self._is_collecting():
+            return
         existing_attribute = class_type.get_attribute(
             node.attr,
             AttributePolicy(
-                on_class=self._is_class_object_attribute_root(root_value) is not False,
-                receiver=root_value,
-                visitor=self,
-                node=node,
+                on_class=on_class, receiver=root_value, visitor=self, node=node
             ),
         )
         if existing_symbol is not None and (
@@ -16936,9 +16954,7 @@ class NameCheckVisitor(node_visitor.ReplacingNodeVisitor):
         synthetic_class = self.checker.get_synthetic_class(class_key)
         if synthetic_class is None:
             return
-        self.checker.make_type_object(class_key).add_declared_symbol(
-            node.attr, ClassSymbol(initializer=self.being_assigned)
-        )
+        class_type.add_declared_symbol(node.attr, ClassSymbol(initializer=initializer))
 
     def _record_type_attr_read(
         self, typ: object, attr_name: str, node: ast.AST
