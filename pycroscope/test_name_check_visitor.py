@@ -5202,6 +5202,28 @@ class TestControlFlow(TestNameCheckVisitorBase):
             settings={ErrorCode.unreachable: True, ErrorCode.value_always_true: False},
         )
 
+    @assert_passes(
+        run_in_both_module_modes=True, settings={ErrorCode.unreachable: True}
+    )
+    def test_unreachable_ignores_mutable_inferred_bool_attributes(self):
+        from typing_extensions import Literal, assert_type
+
+        class Cache:
+            def __init__(self) -> None:
+                self.ready = False
+                self.fixed = False
+                self.item: object | None = None
+
+            def lookup(self, item: object) -> bool:
+                assert_type(self.fixed, Literal[False])
+                if self.ready and self.item is item:
+                    return True
+                if not self.ready:
+                    self.item = item
+                    self.ready = True
+                    assert_type(self.ready, Literal[True])
+                return False
+
     def test_unreachable_ignores_mutable_annotated_bool_attributes(self):
         self.assert_passes(
             """

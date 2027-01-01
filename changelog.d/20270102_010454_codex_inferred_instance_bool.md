@@ -1,0 +1,1 @@
+- Avoid false unreachable warnings for branches guarded by a boolean instance attribute that a method can change.
